@@ -9,8 +9,7 @@ How the add-in decides, writes and restores. Installation is in [README.md](../R
 The engine reads the selection as one block and decides each column's mode by its values' JavaScript type:
 
 1. Every non-blank value is a number → number.
-2. Every non-blank value is text (including digit strings) → text, with the field name as its prefix.
-3. Numbers and text together → mixed: numbers stay numbers, text gets non-numeric text.
+2. Anything else → text, with the field name as its prefix. Numbers in a column that also holds text are masked as text too, so no value is coerced.
 
 A numeric-looking string stored as text stays text, never coerced on write-back.
 
@@ -30,9 +29,7 @@ While row 1 is treated as a header, the checkbox is unconfirmed, and every colum
 
 **Seeing what is masked.** A mask leaves a purple dashed outline around the block; inner grid lines stay. Reverting trims the outline with the block. 全部加边框 / 全部去边框 repaint or remove every outline — appearance only. They also clear purple from an older failed mask; a mask that writes nothing leaves borders alone.
 
-Records live in the hidden table from the moment you mask; only a saved document keeps them.
-
-Each edge's style is recorded in that save before any cell is written and written back on removal, so the user's borders survive. An edge with different styles across the block is unknown: not painted, and removal clears only cells still marked. If a protected sheet blocks painting, values are still written and the status appends `；区域边框没画上：…`. A mask repaints its new areas and any recorded areas they overlap; a refresh matching no area repaints the whole sheet.
+Each edge's style is recorded in the save before any cell is written and written back on removal, so the user's borders survive. An edge with different styles across the block is unknown: not painted, and removal clears only cells still marked. If a protected sheet blocks painting, values are still written and the status appends `；区域边框没画上：…`. A mask repaints its new areas and any recorded areas they overlap; a refresh matching no area repaints the whole sheet.
 
 **Quick buttons.** 「快速映射」 uses detection or remembered settings, skipping mapped cells and writing nothing when none remain. 「反映射」 restores recorded areas in the selection; cells it never masked keep their values, and with nothing to restore it says so.
 
@@ -40,8 +37,4 @@ Each edge's style is recorded in that save before any cell is written and writte
 
 **Clearing the records.** 「清除脱敏记录」 on the ribbon first asks `清除后，本文档中已脱敏的数据将无法还原。确定清除脱敏记录？`; after deleting it toasts `脱敏记录已清除。` (`已恢复 N 块区域的边框。`) `记得保存文档。` With no records it says `本文档没有脱敏记录。`; partial cleanup `脱敏记录已清除，但有些善后没做完：…。`; a refusal or failure is loud (`脱敏记录删不掉` / `清除脱敏记录失败：…`) and leaves the records in place. Clearing never un-masks: masked cells keep their fakes, and only a saved copy of the document brings the originals back.
 
-**Conventions.** Masked values stay numeric (dates are serial numbers) and keep the format; reverse mapping writes the original type back. A text original is written with the host's `'` marker, so `008081` stays text with its format. Blank cells stay blank, leave-alone columns are skipped, decimals are kept and integer columns get integers.
-
-## Mixed columns
-
-A mixed column can hold numbers and text. Set it to "混合" and each cell is mapped by its JavaScript type: a number becomes a number from the column's numeric range; a text value becomes the field name plus digits, with a non-digit character guaranteed, so the host cannot coerce it. Buckets from an earlier version are reused, so an old document keeps fakes from an older generator. One-to-one holds: the original stays the key; reverting ignores the type that produced a value. When recorded fakes fill the numeric range, a later batch widens the upper bound so new numbers fit; a full range still errors.
+**Conventions.** Masked values stay numeric (dates are serial numbers) and keep the format; reverse mapping writes the original type back. A text original is written with the host's `'` marker, so `008081` stays text with its format. Blank cells stay blank, leave-alone columns are skipped, decimals are kept and integer columns get integers. A numeric column's default interval holds `max(1024, n + floor(n/2))` slots for `n` numbers, growing only its upper bound when the data spans less; distinct values only matter for a hand-narrowed interval: the capacity check and the exact-fit permutation. A text fake is a prefix plus five base32 characters; the original value alone decides the mapping, so the first prefix wins (a headerless block uses `文本`). A record from another build is rejected at load; nothing is migrated.

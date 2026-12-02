@@ -1,10 +1,16 @@
 # Note: Mask a mixed column by JavaScript type, not by shape
 
-Status: implemented
+Status: implemented — superseded by the 2026-11-30 mixed-mode removal
 
 *[中文](2026-11-27-type-based-mixed-mapping_zh.md)*
 
-Updated 2026-11-27: the phone mode was retired by [a later decision](2026-11-27-retire-phone-and-simple-header.md). It shipped without a vault version bump or migration — no new phone fakes are generated, old buckets stay readable through their recorded signature, and an old `phone` setting is read as text. The phone paragraphs below record the state before that change.
+Updated 2026-11-27: the phone mode was retired by [a later decision](2026-11-27-retire-phone-and-simple-header.md). It shipped without a vault version bump or migration; the phone paragraphs below record the state before that change.
+
+Updated 2026-11-30: older vaults are now refused at load, so nothing described below as readable survives ([legacy vault reads](2026-11-30-drop-legacy-vault-reads.md)).
+
+Updated 2026-11-30: text fakes are now a prefix plus a fixed five-character suffix from one document-wide `text` bucket ([one text map](2026-11-30-global-text-identity.md)). The `string` row below and the version-2 statements describe the state before that change.
+
+Updated 2026-11-30: mixed mode was removed altogether ([decision](2026-11-30-remove-mixed-mode.md)). A mixed-type column is now text, and the mode table below records the state before that change. Old `mixed` settings and buckets are not read: `v: 4` loads only its own vault ([decision](2026-11-30-drop-legacy-vault-reads.md)).
 
 ## Problem
 
@@ -26,7 +32,7 @@ Keep the three column modes — number, text, mixed — and make mixed mean "bot
 | Value | Masked value |
 | --- | --- |
 | number | a number from the column's numeric range, keeping the column's decimal places |
-| string | the field name plus digits with at least one non-digit, so the host cannot coerce it to a number |
+| string | a prefix plus five Crockford base32 characters from the shared text bucket, so the host cannot coerce it to a number |
 
 `shapeOf()`, the mobile/email/landline/alnum/digit-shape generators and the shape table are removed; `genMixed` survives only as a thin dispatcher that sends a number to `genNumber` and anything else to `genText`. `guessMode()` no longer falls back to mixed because of shapes. A mixed column is decided by the JS types actually present, the same rule as number and text columns. When a later batch adds numbers and the recorded fakes already fill the column's numeric slots, `prepareMask` widens `num.max` upward until `slots - occupied >= max(need + 1, ceil(need * 1.1))`; a range that truly cannot hold the batch still fails loudly instead of reusing a fake.
 
@@ -38,7 +44,7 @@ The outline uses `BorderAround`: four outside edges in one call, leaving the ins
 
 Bulk mask, revert and drop run inside `MaskQuietHost`: ScreenUpdating off, calculation manual, events off, all restored in a `finally`. Whether to restore is decided by what was read before the assignment, not by reading the property back — a busy COM call can throw or return a stale value, and a host left in manual calculation is a broken session, while writing the original value once more is harmless. Quick-action success on the ribbon is a status-bar toast that persists and appends `。耗时 N 毫秒/秒。`; the panel uses its status line; failures stay dialogs.
 
-The vault stays at version 2 and `sigOf()` formulas do not change. No key changed meaning, `ranges` and `marks` are optional with `[]` defaults, and old v1/v2 documents, phone buckets and mixed buckets stay readable and revertible. The loose collision above is fixed without migration: `buildIndex()` keeps both the typed index (`n:`/`s:`/`b:`) and the loose index, and `prepareMask` now registers both `keyOf(fake)` and `looseOf(fake)` in `used`; `genNumber` checks both forms, so a new numeric fake can never take a value an old coerced fake already holds. Revert still tries the typed entry first and the loose entry second. Old buckets are reused as recorded, so a re-masked old document can keep old-shape fakes — documented in the behavior page, not hidden.
+This change left the vault at version 2 and `sigOf()` formulas untouched; a later change moved text to `v: 3` (see the update above). No key changed meaning, `ranges` and `marks` are optional with `[]` defaults, and old v1/v2 documents, phone buckets and mixed buckets stay readable and revertible. The loose collision above is fixed without migration: `buildIndex()` keeps both the typed index (`n:`/`s:`/`b:`) and the loose index, and `prepareMask` now registers both `keyOf(fake)` and `looseOf(fake)` in `used`; `genNumber` checks both forms, so a new numeric fake can never take a value an old coerced fake already holds. Revert still tries the typed entry first and the loose entry second. Old buckets stay readable as recorded, so an old mixed bucket can keep old-shape fakes — documented in the behavior page, not hidden. None of that compatibility survives `v: 4` ([decision](2026-11-30-drop-legacy-vault-reads.md)).
 
 The phone mode was legacy after this change: detection never returned it, but a saved setting from an old document could still select it. Its fakes are digit strings that a General cell stores as numbers, and revert recovered them through the loose index. It was retired later without a version bump, as the update above records.
 
@@ -60,9 +66,9 @@ The phone mode was legacy after this change: detection never returned it, but a 
 
 ## Consequences
 
-The engine loses the shape classifier, the five shape generators and the shape table; `genMixed` keeps only its two type branches. The behavior page, `AGENTS.md` and the README describe masking by type. Masked values no longer resemble their originals — that trade is stated in the behavior page and the troubleshooting table instead of being papered over.
+The engine loses the shape classifier, the five shape generators and the shape table; `genMixed` kept only its two type branches until the mode itself was removed ([decision](2026-11-30-remove-mixed-mode.md)). The behavior page, `AGENTS.md` and the README describe masking by type. Masked values no longer resemble their originals — that trade is stated in the behavior page and the troubleshooting table instead of being papered over.
 
-Old documents stay usable: the vault version does not move, signatures match, phone-mode fakes revert through the loose index, and reused mixed buckets may keep old-shape fakes. New documents contain only type-shaped fakes. The loose-key registration, the marker rollback and the failed-column `partial` snapshot are covered by the local mock, including a coerce-General cell and an injected write failure; the host's `'` behaviour for numeric text was measured earlier (`'008081` stays a string with General format), but the rollback path, the partial snapshot and the loose collision fix have no real-device run yet, and the verification page says so.
+Old documents stayed usable at the time: this change did not move the vault version, signatures matched, phone-mode fakes reverted through the loose index, and old mixed buckets could keep old-shape fakes; `v: 4` ended that ([decision](2026-11-30-drop-legacy-vault-reads.md)). New documents contain only type-shaped fakes. The loose-key registration, the marker rollback and the failed-column `partial` snapshot are covered by the local mock, including a coerce-General cell and an injected write failure; the host's `'` behaviour for numeric text was measured earlier (`'008081` stays a string with General format), but the rollback path, the partial snapshot and the loose collision fix have no real-device run yet, and the verification page says so.
 
 The failed-column contract replaced an earlier attempt that kept every recorded range on a failed rollback. An independent review found that contract could rewrite originals of successfully rolled-back columns — a value equal to another row's fake in the same column was reverted to that row's original — so it moved to per-column isolation plus the per-cell snapshot, and the mock now covers that regression scenario.
 

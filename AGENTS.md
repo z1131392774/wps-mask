@@ -27,6 +27,7 @@ When this file and a nearer `AGENTS.md` disagree, the nearer file wins for paths
 - **Match the surrounding code.** Follow the file's naming, error handling, logging, and test layout even if you would choose differently. Consistency beats personal preference in an existing codebase.
 - **Fail loud, near the cause.** Reject invalid input at the boundary where it enters; never silently substitute a default, swallow an error, or continue with partial state. Every empty `catch` names the error it ignores and why ([failure handling](docs/development.md#failure-and-error-handling)).
 - **Treat interfaces as contracts.** Changing a public function, CLI flag, config key, file format, or wire field affects callers outside the diff: update every consumer and every reference in the same change.
+- **This project is still in a breaking-change phase.** Replace a mechanism instead of stacking a second one: delete the old path, its config keys, its migration branches and its tests in the same change. Do not keep compatibility for data or files written by an earlier build; state what breaks and move on.
 - **Record decisions that outlive the diff as a note.** Proposals start in `proposed/`, shipped decisions in `implemented/`; update the note that owns the decision instead of adding a second one ([format](.agents/notes/README.md)).
 - **Never commit secrets.** No keys, tokens, credentials, or `.env` contents in code, tests, fixtures, logs, or commit messages.
 

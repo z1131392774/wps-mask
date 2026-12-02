@@ -9,17 +9,17 @@ Select a range and replace every value with realistic fake data; the originals a
 | Requirement | Implementation |
 | --- | --- |
 | Pick a range, map its data to random values | Ribbon tab "数据脱敏" → mapping panel, or the panel-free "快速映射" button |
-| One-to-one: the same value always maps to the same result | The table stores `original → mapped`; a repeat original resolves to its recorded entry, and distinct originals always get distinct results. Collisions are retried; an undersized value space fails with an error, never a duplicate |
-| Two kinds of mapped value: number and text | "Map to" dropdown per column: number, text, mixed, leave alone |
+| One-to-one: the same value always maps to the same result | The table stores `original → mapped`; a repeat original resolves to its recorded entry, and distinct originals always get distinct results. Collisions are retried; an undersized numeric interval fails with an error, never a duplicate |
+| Two kinds of mapped value: number and text | "Map to" dropdown per column: number, text, leave alone |
 | Numbers take parameters, uniform by default | Uniform (default), normal (mean/sd, outliers folded back into the interval), exponential (λ sets the decay); bounds and decimal places editable |
-| Text is a prefix plus a random numeric suffix | Prefix defaults to the field name (e.g. 姓名37) and stays editable. Suffix digits default to the fewest that hold this column's non-blank cells with 10% headroom, so 41 customers get 姓名37, never 姓名0037; editable 1–8 |
-| Auto-detect the field name and type | Values are typed as number or text by their JavaScript type; a column becomes number, text or mixed. A mixed column maps numbers to numbers and strings to non-numeric text — the exact order is under [Detection order](docs/behavior.md#detection-order). Whole-column and whole-row selections are trimmed to their used cells first |
+| Text is a prefix plus a fixed 5-character suffix | Prefix defaults to the field name on first sight (e.g. 姓名7K3QD) and stays editable. The suffix is always five Crockford base32 characters — 33.5 million slots, no size setting and no capacity error. Text identity is the original value alone: the same string gets the same fake anywhere in the document, whatever column, sheet or header it appears under, and keeps the prefix recorded the first time |
+| Auto-detect the field name and type | Values are typed as number or text by their JavaScript type; a column is number only when every value is one, otherwise text — a mixed-type column therefore masks its numbers as text too. The exact order is under [Detection order](docs/behavior.md#detection-order). Whole-column and whole-row selections are trimmed to their used cells first |
 | One-click reverse mapping, mapping stored encrypted | 「反映射回原值」 looks each cell up in the encrypted table and writes the original back, preserving number/text type and blanks; a text original is written with the host's text marker, so `008081` keeps its zeros and the cell format is unchanged. It only touches areas this add-in recorded as masked: expanding a selection is safe, and a second click is a no-op. A fake value that two originals could own is left alone and counted. The table is AES-128-CBC ciphertext in a hidden worksheet ([storage](docs/storage.md)) |
 | Remember the last settings for this document | Per-field type, distribution, parameters, and prefix are stored in the same encrypted blob, keyed by field name; a numeric interval only grows (union with the current data), so a wider column elsewhere never trips the old range; "重新识别" ignores them and re-detects |
 | See what is masked at a glance | Mapped areas get a purple dashed outline automatically, no panel needed; 全部加边框 / 全部去边框 on the ribbon redraw or remove every outline in one click, changing appearance only |
 | Clear this document's masking records | The ribbon's 「脱敏记录」 → 「清除脱敏记录」 deletes the hidden records table after one confirmation and restores the outlines. Masked cells keep their fakes and cannot be restored afterwards; the document still has to be saved |
 
-Detection, the header rule, messages and mixed columns are in [masking behavior](docs/behavior.md); the hidden table and its encryption limits are in [storage](docs/storage.md).
+Detection, the header rule and messages are in [masking behavior](docs/behavior.md); the hidden table and its encryption limits are in [storage](docs/storage.md).
 
 ## Install
 
@@ -83,7 +83,7 @@ A junction needs no admin rights or developer mode, and a hard link cannot point
 
 **Quick buttons.** "快速映射" uses detection or the remembered settings on the current selection, skipping mapped cells the same way and writing nothing when none remain. "反映射" restores the areas recorded in the selection; cells it never masked keep their values, and with nothing to restore it says so instead of writing.
 
-Messages, conventions and mixed columns are in [masking behavior](docs/behavior.md).
+Messages and conventions are in [masking behavior](docs/behavior.md).
 
 ## Masking-record storage and encryption limits
 

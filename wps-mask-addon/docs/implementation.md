@@ -6,19 +6,19 @@ The contracts behind [AGENTS.md](../AGENTS.md); read this before changing genera
 
 ## One-to-one mapping
 
-The table is keyed `n:`/`s:`/`b:` ; probe `used[keyOf(candidate)]`, not `used[rawValue]`; a collision reverts wrongly. A loose index keeps coerced old fakes matchable; `used` records both forms.
+The table is keyed `n:`/`s:`/`b:` ; probe `used[keyOf(candidate)]`, not `used[rawValue]`; a collision reverts wrongly. `looseOf()` only compares host read-backs, never bucket lookups.
 
-When an interval just holds the values, permute it with `sattolo()` (one cycle, no fixed points); value-by-value generation forces the last onto itself, a fixed offset is a rotation. `assignExact` checks the span first: 1,000,000 ceiling, non-finite rejected, too wide falls back to random; too small fails naming column and header.
+Distinct values are counted only to reject a too-narrow interval and to permute an exact fit: `sattolo()` (one cycle, no fixed points); value-by-value generation forces the last onto itself, a fixed offset is a rotation. `assignExact` checks the span first: 1,000,000 ceiling, non-finite rejected, too wide falls back to random; too small fails naming column and header.
 
-## Mixed columns
+## Column modes
 
-Values are typed, not shaped. A number comes from the column range; a string goes through `genText` (field-name prefix plus a guaranteed non-digit). Revert prefixes strings with `'`, the text marker, so `008081` survives a General cell. A full batch widens `num.max`; the write-failure rollback reuses `textForWrite`.
+A column is number only when every non-blank value is a number; one string makes the whole column text, so its numbers are masked as text rather than coerced. Text fakes come from the shared `text` bucket as prefix plus five base32 characters. Revert prefixes strings with `'`, the text marker, so `008081` survives a General cell; the write-failure rollback reuses `textForWrite`.
 
 ## Vault format
 
-`M1:`, `sigOf()` and `KEY_TEXT` are read by existing documents; change one and old buckets stop matching. Add a version field and migration in the same change, or say why orphans are fine. Every `sigOf()` field must change the output; one that only changes the signature silently renames everyone, as `lang` did. The retired `phone` signature is read-only: recorded signatures still select old buckets, nothing emits or migrates it, the version stays 2, and old settings read as text ([note](../../.agents/notes/implemented/2026-11-27-retire-phone-and-simple-header.md)).
+`M1:`, `sigOf()` and `KEY_TEXT` are read by existing documents; change one and old buckets stop matching. The vault is versioned (`v: 4`) and only that version loads: any other value is rejected at load with an error naming it, and nothing is migrated or rewritten. Every `sigOf()` field must change the output; a signature-only change silently renames everyone, as `lang` did. Text has one constant signature, `text`: identity is the original value, so the same string reuses one fake everywhere ([notes](../../.agents/notes/implemented/2026-11-30-drop-legacy-vault-reads.md)).
 
-Remembered `min`/`max` are data, not policy: union with the batch, grow only, then `absorbBucket()`. Keep a bucket ranges still reference; never fall back to the global index for a missing one — count those cells ambiguous. `pruneUnusedBuckets()` drops buckets no range references.
+`min`/`max` are data, not policy: union with the batch, grow only, then `absorbBucket()`. Keep a bucket ranges reference; a missing one never falls back to the global index — those cells are ambiguous. `pruneUnusedBuckets()` drops unreferenced buckets; a recorded range keeps its bucket.
 
 Saving is one write after a verified backup: old ciphertext to B, read back, new to A, read back and compared; failure rolls back or keeps the backup. Mapping, areas, settings and marks share it; `prepareMask` paints, `abortMask` restores borders if the save fails. `checkWritten()` re-reads each cell (loose), so a dropped write fails the batch. A failed rollback keeps base records plus `partial` per unrestored column (planned fake, original key, signature); revert compares each cell with the fake, never through a bucket.
 

@@ -17,7 +17,7 @@ npm test                    # six suites: engine, aes, ribbon, taskpane, utils a
 Each suite runs alone from the repo root; the bridge is `test/rpc.test.mjs`.
 
 - AES matches `node:crypto` both ways: empty, Chinese, emoji, 5,000 characters, tamper detection, IV randomness.
-- Engine (74 groups): detection, the position-and-type header rule, the header switch and `headerAuto`, one-to-one, capacity/span errors, typed reverse mapping, trimming, backup/read-back/rollback, damaged-table loading, migration, remembered settings, mixed columns, mixed-interval auto-widening, suffix sizing, the exact-fit permutation, per-cell skip records, scoped revert (second-click no-op, ambiguous fakes), `prepareMask`/`writeMask`/`abortMask` (save-failure abort; write-failure rollback through the `'` text marker; a failed rollback keeps only per-column planned-fake snapshots that revert checks cell by cell (`skippedPartial`)), old-bucket loose-key collision, the retired phone mode (old documents still revert, nothing migrates), and the outline (mixed edges unpainted, only purple cells cleared, overlapping records drawn once, whole-sheet refresh when no area matches).
+- Engine (70 groups): detection, the position-and-type header rule, the header switch and `headerAuto`, one-to-one, capacity/span errors, typed reverse mapping, trimming, backup/read-back/rollback, damaged-table loading, remembered settings, mixed-type columns falling back to text, fixed text suffixes and document-wide text identity, the exact-fit permutation, per-cell skip records, scoped revert (second-click no-op, ambiguous fakes), `prepareMask`/`writeMask`/`abortMask` (save-failure abort; write-failure rollback through the `'` text marker; a failed rollback keeps only per-column planned-fake snapshots that revert checks cell by cell (`skippedPartial`)), the vault version gate (only `v: 4` loads; anything else is refused, and an unknown saved mode throws), and the outline (mixed edges unpainted, only purple cells cleared, overlapping records drawn once, whole-sheet refresh when no area matches).
 - Panel: cards, mask and revert, save-then-write, save-failure abort, write-failure rollback+re-save, revert saving the trimmed table, damaged-table recovery, the header-auto warning, empty/late-host states, selection re-analysis, remembered settings and interval growth.
 - Ribbon: a quick mask paints and records the outline; 全部加边框 / 全部去边框 repaint or remove outlines, write no cell, keep records, report partial failures, and refuse read-only files. The direct clear-records test covers confirm → delete → restore → toast; cancel keeps the table, read-only is refused, no records is answered.
 - Bridge: chunk splitting, CRLF and blank lines, noise kept out, an `ok:false` reason intact, local timeouts, pending calls rejected on exit, a child-process round-trip.
@@ -41,7 +41,7 @@ WPS Spreadsheets 12.1.0.29161, `tools/live/probe.mjs` plus one panel opened by h
 | Writes into merged cells | **caution** | A non-anchor merge cell neither throws nor takes effect; read-back catches it and rolls back |
 | Saving a read-only document | **caution** | `Save()` opens a replace prompt: Cancel throws, Yes writes nothing, and the engine refuses first |
 
-Still unverified on a device: `Weight` forcing `LineStyle`, `null` for a mixed edge, single-cell `Borders.Item` vs ranges, the 4,096-block cap; `'`-marker rollback, loose-key fixes, failed-column snapshots and retired-phone revert are mock-covered only.
+Still unverified on a device: `Weight` forcing `LineStyle`, `null` for a mixed edge, single-cell `Borders.Item` vs ranges, the 4,096-block cap; `'`-marker rollback and failed-column snapshots are mock-covered only.
 
 **Buttons cannot be clicked from outside.** No `CommandBars` or UIA entry carries them: WPS draws its own ribbon; results came from a hand-opened panel.
 
@@ -61,11 +61,11 @@ To reproduce, run `npm run live:probe:log`: it writes a scratch workbook it crea
 | A second revert did nothing | The first revert trimmed those records; mask again |
 | A purple outline is left over | Left by an older failed mask; 全部加边框 or 全部去边框 clears it. Fragmented edges stop after 4,096 blocks and report it; records stay, click again. A mask that writes nothing leaves borders alone |
 | Numbers show as left-aligned text | Text-formatted cells kept the format; change it |
-| "装不下 N 个不同值" | The interval cannot hold the values (12 amounts in 1–5). Auto-mapping widens; this only appears after narrowing |
+| "装不下 N 个不同值" | The numeric interval cannot hold the values (12 amounts in 1–5). Auto-mapping widens; this only appears after narrowing |
 | "文档是只读打开的" | A read-only Save() prompts to replace; save as a new file, then mask |
 | "写入后读回不一致" | A cell did not keep the write. Merged cells are the usual cause (non-anchor merges neither throw nor apply); a protected sheet does too |
 | "解密失败" | `KEY_TEXT` changed, the table was edited by hand, or both ciphertext copies are damaged — restore a saved copy |
-| A text cell came back as "field name + digits" | Expected: every string becomes non-numeric text, whatever its original shape (zero-padded code, numeric-looking text); no shape is preserved |
+| A text cell came back as "field name + base32 suffix" | Expected: every string becomes non-numeric text, whatever its original shape (zero-padded code, numeric-looking text); no shape is preserved |
 
 ## Missing reference material
 

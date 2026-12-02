@@ -9,6 +9,7 @@ const MockWPS = require('./mock-wps.js');
 
 const ROOT = path.join(__dirname, '..', 'wpsmask_1.0.0');
 const PANE = path.join(ROOT, 'taskpane', 'index.html');
+const TEXT_SUFFIX = '[0-9A-HJKMNP-TV-Z]{5}';   // 固定 5 位 Crockford base32 后缀
 
 let fail = 0;
 function ok(cond, msg) {
@@ -138,7 +139,7 @@ function spyEngine(win) {
     const firstBody = cards[0].querySelector('.cb').textContent;
     ok(/前缀/.test(firstBody), '文本字段显示「前缀」参数');
     ok(cards[0].querySelector('.f-prefix').value === '姓名', '前缀默认取字段名');
-    ok(/^手机号\d+$/.test(cards[1].querySelector('.samp').textContent),
+    ok(new RegExp('^手机号' + TEXT_SUFFIX + '$').test(cards[1].querySelector('.samp').textContent),
         '手机号列示例是文本假值：' + cards[1].querySelector('.samp').textContent);
     ok(/均匀/.test(cards[2].querySelector('.dist').textContent), '数字列默认均匀分布');
     ok(!/个不同值/.test(doc.body.textContent), '卡片不再显示「本列 N 个不同值」（WPS 状态栏本身就会数）');
@@ -146,8 +147,8 @@ function spyEngine(win) {
     ok(doc.getElementById('bar').style.display !== 'none', '读到列之后工具栏才出现');
     ok(doc.getElementById('btnAuto').style.display === 'none', '本文档没记过设置，「重新识别」不出现');
     const modeVals = Array.from(cards[0].querySelectorAll('.mode option')).map(o => o.value);
-    ok(modeVals.join(',') === 'number,text,mixed,keep',
-        '映射方式下拉不再有 phone：' + modeVals.join(','));
+    ok(modeVals.join(',') === 'number,text,keep',
+        '映射方式下拉不再有 phone / mixed：' + modeVals.join(','));
 
     console.log('\n[2] 参数联动');
     const distSel = cards[2].querySelector('.dist');
@@ -993,43 +994,6 @@ function spyEngine(win) {
         ok(!/脱敏记录损坏/.test(d.getElementById('status').textContent),
             '保存成功后不再重复提示损坏：' + d.getElementById('status').textContent);
         spy.restore();
-        b.dom.window.close();
-    }
-
-    console.log('\n[33] phone 模式退役：旧 settings 里记的 phone 按文本处理');
-    {
-        const b = boot();
-        await waitLoad(b.dom);
-        const win = b.dom.window;
-        const d = win.document;
-        const E = win.MaskEngine;
-
-        // 老文档的映射表里还记着已退役的 phone 模式：面板读到旧 settings 不能崩，
-        // 也不能再出现手机号语义，而是按文本方式处理这一列。
-        const oldVault = { v: 2, settings: { '手机号': { mode: 'phone' } }, maps: {}, ranges: [], marks: [] };
-        const realLoad = E.loadVault;
-        E.loadVault = () => oldVault;
-        let masked;
-        try {
-            fire(d.getElementById('chkHeader'), 'change');   // 触发一次 refresh，读入旧 settings
-            await sleep(150);
-            const card = d.querySelectorAll('.card')[1];
-            ok(card.querySelector('.mode').value === 'text',
-                '旧 settings 的 phone 按文本显示：' + card.querySelector('.mode').value);
-            ok(!/11 位手机号/.test(d.getElementById('cards').textContent), '不再显示手机号提示');
-            ok(/^手机号\d+$/.test(card.querySelector('.samp').textContent),
-                '旧 phone 列按文本示例：' + card.querySelector('.samp').textContent);
-            ok(b.errors.length === 0, '旧 settings 不崩' + (b.errors.length ? ' → ' + b.errors.join(' | ') : ''));
-
-            d.getElementById('btnMask').click();
-            masked = b.app.getCell('Sheet1', 2, 2);
-            ok(/已映射/.test(d.getElementById('status').textContent),
-                '旧 settings 文档可以继续脱敏：' + d.getElementById('status').textContent);
-        } finally {
-            E.loadVault = realLoad;
-        }
-        ok(typeof masked === 'string' && /\D/.test(masked) && masked !== table[1][1],
-            '旧 phone 列的新值仍是非数字文本：' + masked);
         b.dom.window.close();
     }
 

@@ -91,23 +91,21 @@ const colVals = idx => {
 const newNames = colVals(1), newPhones = colVals(2), newAges = colVals(3), newNotes = colVals(4);
 
 ok(newNames.every((v, i) => v !== names[i]), '姓名字段全部被替换');
-// 后缀位数按本列要写的格子数给（只留 10% 余量），这里跟着算，不写死 4 位
-const dName = Engine.suffixDigits(names.length);
-const dNote = Engine.suffixDigits(notes.filter(Boolean).length);
-ok(newNames.every(v => new RegExp('^姓名\\d{' + dName + '}$').test(v)),
-    '姓名映射形态为「姓名 + ' + dName + ' 位数字」（10 格 → ' + dName + ' 位），如 ' + newNames[0]);
+// 文本后缀固定 5 位 Crockford base32：32^5 = 33,554,432，覆盖 Excel 行数上限 32 倍
+const TEXT_SUFFIX = '[0-9A-HJKMNP-TV-Z]{5}';
+ok(newNames.every(v => new RegExp('^姓名' + TEXT_SUFFIX + '$').test(v)),
+    '姓名映射形态为「姓名 + 5 位 base32」，如 ' + newNames[0]);
 ok(newNames[0] === newNames[3] && newNames[3] === newNames[6], '同名同映射：张三 3 次映射一致 → ' + newNames[0]);
-const dPhone = Engine.suffixDigits(phones.length);
-ok(newPhones.every(v => new RegExp('^手机号\\d{' + dPhone + '}$').test(v)),
-    '手机号按文本映射为「手机号 + ' + dPhone + ' 位数字」：' + newPhones[0]);
+ok(newPhones.every(v => new RegExp('^手机号' + TEXT_SUFFIX + '$').test(v)),
+    '手机号按文本映射为「手机号 + 5 位 base32」：' + newPhones[0]);
 ok(newPhones[0] === newPhones[2], '同号同映射：13800138000 两次映射一致 → ' + newPhones[0]);
 ok(new Set(newPhones).size === new Set(phones).size, '不同号码映射到不同号码（无碰撞）');
-ok(newAges.every(v => typeof v === 'number' && v >= 19 && v <= 51), '年龄映射为数值且落在原区间 [19,51]：' + newAges.join(','));
+ok(newAges.every(v => typeof v === 'number' && v >= 19 && v <= 1042), '年龄映射为数值且落在默认区间 [19,1042]：' + newAges.join(','));
 ok(newAges[0] === newAges[2], '同值同映射：28 两处映射一致 → ' + newAges[0]);
 ok(new Set(newAges).size === new Set(ages).size, '不同年龄映射到不同数值');
 ok(newNotes[1] === '' && newNotes[6] === '', '空单元格保持为空');
-ok(newNotes.filter(Boolean).every(v => new RegExp('^备注\\d{' + dNote + '}$').test(v)),
-    '备注默认前缀取字段名，' + dNote + ' 位后缀 → ' + newNotes[0]);
+ok(newNotes.filter(Boolean).every(v => new RegExp('^备注' + TEXT_SUFFIX + '$').test(v)),
+    '备注默认前缀取字段名，5 位后缀 → ' + newNotes[0]);
 
 /* ---------- 3. 反映射 ---------- */
 console.log('\n[3] 反映射（一键回到原值）');
@@ -229,7 +227,7 @@ console.log('\n[11] 区域内改值后再映射');
 app.setTable('Sheet1', 3, 4, [['临时改动']]);
 const s5 = Engine.applyMask(Engine.hydrate(Engine.analyze(app, {}), vault), vault, {});
 ok(s5.written === 1, '只写了改动的那 1 格，实际 ' + s5.written);
-ok(new RegExp('^备注\\d{' + dNote + '}$').test(app.getCell('Sheet1', 3, 4)),
+ok(new RegExp('^备注' + TEXT_SUFFIX + '$').test(app.getCell('Sheet1', 3, 4)),
     '改动值被映射成 ' + app.getCell('Sheet1', 3, 4));
 ok(app.getCell('Sheet1', 2, 1) === nameAfter1, '同列其他格保持不动');
 
@@ -283,23 +281,6 @@ try { Engine.applyMask(tModel, tVault, {}); } catch (e) { tErr = e.message; }
 ok(/A 列（金额）/.test(tErr), '报错带列字母与字段名：' + tErr);
 ok(!/第 ?1 ?列/.test(tErr), '不再出现"第 1 列"这种写法');
 
-/* ---------- 15. 自动配置在区间装不下时放宽上界 ---------- */
-console.log('\n[15] 数值列混入文本时的自动放宽');
-const mixed = new MockWPS();
-const mixedRows = [['工号']];
-for (let i = 1; i <= 4; i++) { mixedRows.push([1000 + i]); }
-mixedRows.push(['待定']);
-mixed.setTable('Sheet1', 1, 1, mixedRows);
-mixed.select('Sheet1', 1, 1, mixedRows.length, 1);
-const mMixVault = Engine.loadVault(mixed);
-const mMix = Engine.hydrate(Engine.analyze(mixed, {}), mMixVault);
-const mCfg = Engine.defaultCfg(mMix.columns[0].header, mMix.columns[0].values);
-ok(mCfg.mode === 'mixed' && mCfg.num && mCfg.num.max === 1005,
-    '数值子区间抬到刚好够用还留一格空槽的 ' + (mCfg.num && mCfg.num.max) +
-    '（4 个数字占 1001~1004，文本值不占数字槽）');
-const mStats = Engine.applyMask(mMix, mMixVault, {});
-ok(mStats.written === 5, '5 格全部映射成功，实际 ' + mStats.written);
-
 /* ---------- 16. 区间刚好够用：置换要随机成环，不能是整体旋转 ---------- */
 console.log('\n[16] 区间刚好装满时的稳定性');
 // 手动把区间收到与不同值个数相等（面板里改窄区间就是这样），逼出整列置换那条路
@@ -332,15 +313,15 @@ for (let round = 0; round < 8; round++) {
 ok(tightBad === 0, '40 个值占满 40 个整数槽：8 轮全部成功、无不动点、列内不重复（失败 ' + tightBad + ' 轮）');
 ok(rotBad === 0, '都不是整体旋转，位次差不恒定（旋转 ' + rotBad + ' 轮）');
 
-/* ---------- 17. 混合列：数字换数字，文本换非数字文本 ---------- */
-console.log('\n[17] 混合列按值类型映射，不再按手机/邮箱形态');
+/* ---------- 17. 混合类型列：整体按文本处理 ---------- */
+console.log('\n[17] 混合类型列整体按文本处理');
 const mixOrig = ['13800138000', 'zhang.wei@corp.com', 42, '王小明', 3.5, '008081'];
 const mixApp = new MockWPS();
 mixApp.setTable('Sheet1', 1, 1, [['账号']].concat(mixOrig.map(v => [v])));
 mixApp.select('Sheet1', 1, 1, mixOrig.length + 1, 1);
 const mixModel0 = Engine.analyze(mixApp, {});
-ok(mixModel0.hasHeader === true, '混合列首行仍识别为表头');
-ok(Engine.guessMode(mixModel0.columns[0].values) === 'mixed', '数字+文本混排识别为 mixed');
+ok(mixModel0.hasHeader === true, '混合类型列首行仍识别为表头');
+ok(Engine.guessMode(mixModel0.columns[0].values) === 'text', '数字+文本混排按文本处理');
 const mixVault = Engine.loadVault(mixApp);
 const mixStats = Engine.applyMask(Engine.hydrate(mixModel0, mixVault), mixVault, {});
 const mixOut = [];
@@ -348,11 +329,10 @@ for (let r = 2; r <= mixOrig.length + 1; r++) { mixOut.push(mixApp.getCell('Shee
 ok(mixStats.written === mixOrig.length, mixOrig.length + ' 格全部替换，实际 ' + mixStats.written);
 ok(mixOut.every((v, i) => v !== mixOrig[i]), '没有一个值等于它自己');
 ok(new Set(mixOut).size === mixOut.length, '列内不重复');
-ok(typeof mixOut[2] === 'number' && typeof mixOut[4] === 'number',
-    '数值格仍是数字：' + mixOut[2] + ' / ' + mixOut[4]);
-ok([0, 1, 3, 5].every(i => typeof mixOut[i] === 'string' && /\D/.test(mixOut[i])),
-    '文本格换成非数字文本，不会被 WPS 当数字：' + [0, 1, 3, 5].map(i => mixOut[i]).join(' / '));
-ok(/^账号\d+$/.test(mixOut[5]), '前导零文本不再生成 000xxx 形状：' + mixOut[5]);
+ok(mixOut.every(v => typeof v === 'string' && new RegExp('^账号' + TEXT_SUFFIX + '$').test(v)),
+    '数字和文本都换成非数字文本：' + mixOut.join(' / '));
+ok(Object.keys(mixVault.maps).join(',') === 'text',
+    '混合类型列只写一个 text 桶：' + Object.keys(mixVault.maps).join(','));
 const mixBack = Engine.revert(Engine.hydrate(Engine.analyze(mixApp, {}), mixVault), mixVault, {});
 ok(mixBack.hit === mixOrig.length, '反映射命中 ' + mixBack.hit + ' 格');
 let mixOk = true;
@@ -365,8 +345,9 @@ ok(mixOk, '所有值逐个精确还原');
 console.log('\n[18] 生成器认可 keyOf 形式的占位');
 const usedProbe = {};
 for (let i = 0; i < 99; i++) { usedProbe['s:X' + String(i).padStart(2, '0')] = true; }
-const only = Engine._internal.genText({ prefix: 'X', digits: 2 }, 'zzz', usedProbe);
-ok(only === 'X99', '只剩 X99 时就必须给出 X99，实际 ' + only);
+const only = Engine._internal.genText({ prefix: 'X' }, 'zzz', usedProbe);
+ok(new RegExp('^X' + TEXT_SUFFIX + '$').test(only) && !usedProbe[Engine.keyOf(only)],
+    '生成器避开 used 里登记过的假值：' + only);
 
 const dupApp = new MockWPS();
 const dupRows = [['姓名']];
@@ -375,12 +356,12 @@ dupApp.setTable('Sheet1', 1, 1, dupRows);
 dupApp.select('Sheet1', 1, 1, dupRows.length, 1);
 const dupVault = Engine.loadVault(dupApp);
 const dupModel = Engine.hydrate(Engine.analyze(dupApp, {}), dupVault);
-dupModel.columns[0].cfg = { mode: 'text', prefix: 'X', digits: 2 };
+dupModel.columns[0].cfg = { mode: 'text', prefix: 'X' };
 Engine.applyMask(dupModel, dupVault, {});
 const dupOut = [];
 for (let r = 2; r <= dupRows.length; r++) { dupOut.push(dupApp.getCell('Sheet1', r, 1)); }
 ok(new Set(dupOut).size === dupOut.length,
-    '40 个值塞进 100 个后缀位（旧代码几乎必有重号）也不重复，实际 ' + new Set(dupOut).size + ' 个不同');
+    '40 个值写入固定后缀空间也不重复，实际 ' + new Set(dupOut).size + ' 个不同');
 
 /* ---------- 19. 单一形态的列不受影响 ---------- */
 console.log('\n[19] 单一形态的列保持原有识别');
@@ -392,14 +373,14 @@ ok(Engine.guessMode(['008081', '007280']) === 'text', '纯数字字符串列按�
 
 /* ---------- 20. 文本值不生成纯数字假值（前导零不再被宿主吃掉） ---------- */
 console.log('\n[20] 文本值映射为非数字文本，前导零不会在写回时丢失');
-const gMix = v => Engine._internal.genMixed({ mode: 'mixed', prefix: '账号', digits: 2 }, v, {});
+const gText20 = v => Engine._internal.genText({ mode: 'text', prefix: '账号' }, v, {});
 let zeroBad = 0;
 for (let i = 0; i < 200; i++) {
-    const out = gMix('000123');
+    const out = gText20('000123');
     if (typeof out !== 'string' || /^\d+$/.test(out) || out === '000123') { zeroBad++; }
 }
 ok(zeroBad === 0, '000123 两百次都得到非数字文本，异常 ' + zeroBad);
-ok(/^账号\d{2}$/.test(gMix('123456')), '普通文本也按「账号+2位」生成：' + gMix('123456'));
+ok(new RegExp('^账号' + TEXT_SUFFIX + '$').test(gText20('123456')), '普通文本也按「账号 + 5 位 base32」生成：' + gText20('123456'));
 
 const zipApp = new MockWPS();
 const zipRows = [['账号'], ['000123'], ['li.na@corp.com'], ['13800138000'], ['020-88997766']];
@@ -437,20 +418,13 @@ ok(leadCel(4) === '000123', '000123 原样还原，实际 ' + leadCel(4));
 ok(leadCel(5) === "'abc", '本身以单引号开头的文本也原样还原，实际 ' + leadCel(5));
 ok(leadCel(6) === 'abc', '普通文本照旧还原，实际 ' + leadCel(6));
 
-/* ---------- 21. 后缀位数按待写的格子数给，留 1.1 倍余量 ---------- */
-console.log('\n[21] 后缀位数只按需要给');
-const sd = Engine.suffixDigits;
-ok(sd(0) === 1, '空列给 1 位，实际 ' + sd(0));
-ok(sd(7) === 1, '7 个不同值 → 1 位（10 个槽），实际 ' + sd(7));
-ok(sd(9) === 1, '9 个不同值 → 1 位，实际 ' + sd(9));
-ok(sd(10) === 2, '10 个不同值 → 2 位（1.1 倍后是 11，1 位装不下），实际 ' + sd(10));
-ok(sd(41) === 2, '41 个不同值 → 2 位，实际 ' + sd(41));
-ok(sd(90) === 2, '90 个不同值 → 2 位（99 仍在 100 以内），实际 ' + sd(90));
-ok(sd(100) === 3, '100 个不同值 → 3 位（1.1 倍后 110），实际 ' + sd(100));
-ok(sd(900) === 3, '900 个不同值 → 3 位（1.1 倍后 990），实际 ' + sd(900));
-ok(sd(909) === 3 && sd(910) === 4,
-    '909 个值还挤得进 3 位（999.9 取整正好 1000），910 就得让一位，实际 ' + sd(909) + ' / ' + sd(910));
-ok(sd(100000000) === 8, '一亿个不同值封顶 8 位，实际 ' + sd(100000000));
+/* ---------- 21. 文本后缀固定 5 位 base32 ---------- */
+console.log('\n[21] 文本后缀固定 5 位 base32');
+ok(Math.pow(32, 5) === 33554432 && Math.pow(32, 5) >= 1048576 * 32,
+    '32^5 = 33,554,432，是 Excel 行数上限 1,048,576 的 32 倍');
+const fixedCfg = Engine.defaultCfg('姓名', ['张三', '李四']);
+ok(fixedCfg.mode === 'text' && fixedCfg.prefix === '姓名' && !('digits' in fixedCfg),
+    '文本配置只有前缀，不再有位数：' + JSON.stringify(fixedCfg));
 
 const sfxApp = new MockWPS();
 const sfxRows = [['姓名']];
@@ -459,100 +433,87 @@ sfxApp.setTable('Sheet1', 1, 1, sfxRows);
 sfxApp.select('Sheet1', 1, 1, sfxRows.length, 1);
 const sfxVault = Engine.loadVault(sfxApp);
 const sfxModel = Engine.hydrate(Engine.analyze(sfxApp, {}), sfxVault);
-ok(sfxModel.columns[0].cfg.digits === 2, '41 行的姓名列默认后缀就是 2 位，实际 ' + sfxModel.columns[0].cfg.digits);
 Engine.applyMask(sfxModel, sfxVault, {});
 const sfxOut = [];
 for (let r = 2; r <= sfxRows.length; r++) { sfxOut.push(sfxApp.getCell('Sheet1', r, 1)); }
-ok(sfxOut.every(v => /^姓名\d{2}$/.test(v)), '41 个值都写成「姓名 + 2 位数字」：' + sfxOut[0]);
+ok(sfxOut.every(v => new RegExp('^姓名' + TEXT_SUFFIX + '$').test(v)),
+    '41 个值都写成「姓名 + 5 位 base32」：' + sfxOut[0]);
 ok(new Set(sfxOut).size === 41, '41 个值仍然两两不同，实际 ' + new Set(sfxOut).size);
 
-// 按格子数、不按不同值：重复很多也照样按行数给位数，省掉一次去重统计
-ok(distinctOf(sfxModel.columns[0].values) === 41, '这一列 41 个不同值（先确认前提）');
-const repApp = new MockWPS();
-const repRows = [['客户']];
-for (let i = 0; i < 41; i++) { repRows.push(['客户' + (i % 3)]); }
-repApp.setTable('Sheet1', 1, 1, repRows);
-repApp.select('Sheet1', 1, 1, repRows.length, 1);
-const repModel = Engine.analyze(repApp, {});
-ok(distinctOf(repModel.columns[0].values) === 3 && repModel.columns[0].nonEmptyCount === 41,
-    '这一列只有 3 个不同值、41 个非空格');
-ok(Engine.defaultCfg('客户', repModel.columns[0].values).digits === 2,
-    '按格子数给到 2 位（按不同值只会给 1 位），实际 ' + Engine.defaultCfg('客户', repModel.columns[0].values).digits);
-// 与映射时的空白判定保持一致：空串和 null 不算格子，纯空格、0 都算值
-ok(Engine._internal.areaCountOf(['a', '', 0, null]) === 2 &&
-    Engine._internal.areaCountOf(['a', '  ', 0, null]) === 3,
-    '空串/null 不算格子，0 和纯空格算（映射时同样会被处理）');
+let alphabetBad = 0;
+for (let i = 0; i < 200; i++) {
+    const s = Engine._internal.genText({ prefix: 'X' }, 'z', {});
+    if (!new RegExp('^X' + TEXT_SUFFIX + '$').test(s)) { alphabetBad++; }
+}
+ok(alphabetBad === 0, '后缀只用 Crockford base32（无 I/L/O/U），异常 ' + alphabetBad + ' 次');
 
-/* ---------- 22. 文本签名只由前缀和位数决定 ---------- */
+/* ---------- 22. 文本签名只有一个全局空间 ---------- */
 console.log('\n[22] 文本模式的签名');
-// 「语言」下拉已删除：它只参与签名、不影响生成，翻一下就把同一批值换到另一个桶，
-// 两桶假值空间相同会撞值，反映射随即指错人。签名必须只反映真正影响生成的东西。
-const sigA = Engine.sigOf({ mode: 'text', prefix: '姓名', digits: 2 });
-ok(sigA === 'text|姓名|2', '签名为「模式|前缀|位数」，实际 ' + sigA);
-ok(Engine.sigOf({ mode: 'text', lang: 'en', prefix: '姓名', digits: 2 }) === sigA,
-    '带 lang 字段的旧配置落到同一个桶，翻语言不会再分裂映射空间');
-// 生成只认前缀与位数：lang 残留给出完全一样的形态
+const sigA = Engine.sigOf({ mode: 'text', prefix: '姓名' });
+ok(sigA === 'text', '文本签名固定为 text，实际 ' + sigA);
+ok(Engine.sigOf({ mode: 'text', prefix: '邮箱' }) === sigA, '前缀不参与签名');
 const shapeApp = new MockWPS();
 shapeApp.setTable('Sheet1', 1, 1, [['姓名'], ['张三'], ['李四']]);
 shapeApp.select('Sheet1', 1, 1, 3, 1);
 const shapeCol = Engine.analyze(shapeApp, {}).columns[0];
-const zhSamp = Engine.sample({ mode: 'text', prefix: '姓名', digits: 2 }, shapeCol);
-const enSamp = Engine.sample({ mode: 'text', lang: 'en', prefix: '姓名', digits: 2 }, shapeCol);
-ok(/^姓名\d{2}$/.test(zhSamp) && /^姓名\d{2}$/.test(enSamp),
-    '两种语言取样的形态一致：' + zhSamp + ' / ' + enSamp);
+const samp = Engine.sample({ mode: 'text', prefix: '姓名' }, shapeCol);
+ok(new RegExp('^姓名' + TEXT_SUFFIX + '$').test(samp), '取样形态：' + samp);
 
-/* ---------- 23. 旧签名的桶在加载时改成新键 ---------- */
-console.log('\n[23] 旧映射表的桶名迁移');
-// 旧文档的桶键是 text|zh|姓名|1；只改桶名，桶里的记录与表格里的假值都不动
-function legacyVaultApp() {
-    const a = new MockWPS();
-    a.ActiveWorkbook.addSheet('Sheet2');
-    a.setTable('Sheet1', 1, 1, [['姓名'], ['张三'], ['李四']]);
-    a.setTable('Sheet2', 1, 1, [['姓名'], ['张三'], ['李四'], ['王五']]);
-    a.setTable('Sheet1', 2, 1, [['姓名3']]);
-    a.setTable('Sheet1', 3, 1, [['姓名8']]);
-    const vv = Engine.loadVault(a);
-    // 真实旧文档没有版本字段；新代码靠 v 判断是否迁移，这里模拟旧文档
-    delete vv.v;
-    vv.maps['text|zh|姓名|1'] = { 's:张三': '姓名3', 's:李四': '姓名8' };
-    vv.ranges.push({ s: 'Sheet1', r1: 2, c1: 1, r2: 3, c2: 1 });
-    Engine.saveVault(a, vv);
-    return a;
+/* ---------- 23. 文本全局同值同假值（先到先得） ---------- */
+console.log('\n[23] 文本全局同值同假值');
+const crossApp = new MockWPS();
+crossApp.ActiveWorkbook.addSheet('Sheet2');
+crossApp.ActiveWorkbook.addSheet('Sheet3');
+crossApp.ActiveWorkbook.addSheet('Sheet4');
+crossApp.setTable('Sheet1', 1, 1, [['姓名'], ['张三'], ['李四']]);
+crossApp.setTable('Sheet2', 1, 1, [['邮箱'], ['张三'], ['王五']]);
+crossApp.setTable('Sheet3', 1, 1, [['张三'], ['李四'], ['王五'], ['赵六']]);
+crossApp.setTable('Sheet4', 1, 1, [['混排'], ['张三'], [42]]);
+
+function maskSheet(app, sheet, rows, hasHeader) {
+    app.select(sheet, 1, 1, rows, 1);
+    const v = Engine.loadVault(app);
+    const m = Engine.hydrate(Engine.analyze(app, hasHeader === undefined ? {} : { hasHeader: hasHeader }), v);
+    Engine.applyMask(m, v, {});
+    Engine.saveVault(app, v);
+    return v;
 }
-let legacyApp = legacyVaultApp();
-let legacyVault = Engine.loadVault(legacyApp);
-ok(!legacyVault.maps['text|zh|姓名|1'] && !!legacyVault.maps['text|姓名|1'],
-    '加载后旧桶已并到新键：' + Object.keys(legacyVault.maps).join(','));
-ok(legacyVault.maps['text|姓名|1']['s:张三'] === '姓名3', '桶里的记录原样搬过来');
-ok(legacyVault.migrated && legacyVault.migrated.moved === 2 && legacyVault.migrated.dropped === 0,
-    '迁移统计正确：' + JSON.stringify(legacyVault.migrated));
-// 旧区域照样能还原，内容没有被迁移碰到
-legacyApp.select('Sheet1', 1, 1, 3, 1);
-let lv = Engine.loadVault(legacyApp);
-Engine.revert(Engine.hydrate(Engine.analyze(legacyApp, {}), lv), lv);
-ok(legacyApp.getCell('Sheet1', 2, 1) === '张三' && legacyApp.getCell('Sheet1', 3, 1) === '李四',
-    '旧区域的假值仍可还原');
-// 换到新区域映射同一批人，沿用旧桶里的假值，而不是另起一套
-legacyApp = legacyVaultApp();
-legacyApp.select('Sheet2', 1, 1, 4, 1);
-lv = Engine.loadVault(legacyApp);
-Engine.applyMask(Engine.hydrate(Engine.analyze(legacyApp, {}), lv), lv, {});
-Engine.saveVault(legacyApp, lv);
-ok(legacyApp.getCell('Sheet2', 2, 1) === '姓名3',
-    '张三在新区域沿用旧假值，实际 ' + legacyApp.getCell('Sheet2', 2, 1));
-ok(Object.keys(Engine.loadVault(legacyApp).maps).length === 1, '迁移后只剩一个文本桶，不会新旧并存');
-// 两个旧桶合并时若假值冲突，宁丢一条也不造出二对一
-const clashApp = new MockWPS();
-clashApp.setTable('Sheet1', 1, 1, [['姓名'], ['张三']]);
-let cv = Engine.loadVault(clashApp);
-delete cv.v;
-cv.maps['text|zh|姓名|1'] = { 's:张三': '姓名3' };
-cv.maps['text|en|姓名|1'] = { 's:李四': '姓名3' };
-Engine.saveVault(clashApp, cv);
-const merged = Engine.loadVault(clashApp);
-const mergedBucket = merged.maps['text|姓名|1'];
-ok(Object.keys(mergedBucket).length === 1 && merged.migrated.dropped === 1,
-    '撞值的第二条被丢弃，不产生二对一：' + JSON.stringify(mergedBucket) + ' ' + JSON.stringify(merged.migrated));
+
+maskSheet(crossApp, 'Sheet1', 3);
+const zhangFake = crossApp.getCell('Sheet1', 2, 1);
+const liFake = crossApp.getCell('Sheet1', 3, 1);
+ok(new RegExp('^姓名' + TEXT_SUFFIX + '$').test(zhangFake), '第一次出现时前缀取当列表头：' + zhangFake);
+
+maskSheet(crossApp, 'Sheet2', 3);
+ok(crossApp.getCell('Sheet2', 2, 1) === zhangFake,
+    '同一文本值在不同表头下复用同一个假值：' + crossApp.getCell('Sheet2', 2, 1));
+ok(liFake !== zhangFake, '不同文本值仍一对一');
+
+maskSheet(crossApp, 'Sheet3', 4, false);
+ok(crossApp.getCell('Sheet3', 1, 1) === zhangFake,
+    '无表头区域的同一文本值也复用：' + crossApp.getCell('Sheet3', 1, 1));
+ok(new RegExp('^文本' + TEXT_SUFFIX + '$').test(crossApp.getCell('Sheet3', 4, 1)),
+    '无表头第一次出现的值前缀是「文本」：' + crossApp.getCell('Sheet3', 4, 1));
+
+maskSheet(crossApp, 'Sheet4', 3);
+ok(crossApp.getCell('Sheet4', 2, 1) === zhangFake, '混排列里的文本也进全局文本表');
+ok(new RegExp('^混排' + TEXT_SUFFIX + '$').test(crossApp.getCell('Sheet4', 3, 1)),
+    '混排列里的数字按文本映射：' + crossApp.getCell('Sheet4', 3, 1));
+
+const crossSigs = Object.keys(Engine.loadVault(crossApp).maps);
+ok(crossSigs.indexOf('text') >= 0 && crossSigs.every(s => s.indexOf('text|') !== 0),
+    '新映射只写一个 text 桶，不再按前缀/位数分裂：' + crossSigs.join(','));
+
+crossApp.select('Sheet4', 1, 1, 3, 1);
+let crv = Engine.loadVault(crossApp);
+Engine.revert(Engine.hydrate(Engine.analyze(crossApp, {}), crv), crv, {});
+ok(crossApp.getCell('Sheet4', 2, 1) === '张三' && crossApp.getCell('Sheet4', 3, 1) === 42,
+    '混排列的文本与数字都按原类型还原');
+
+crossApp.select('Sheet2', 1, 1, 3, 1);
+crv = Engine.loadVault(crossApp);
+Engine.revert(Engine.hydrate(Engine.analyze(crossApp, {}), crv), crv, {});
+ok(crossApp.getCell('Sheet2', 2, 1) === '张三', '文本区域可还原');
 
 /* ---------- 24. 记忆的数值区间只扩不缩 ---------- */
 console.log('\n[24] 记忆的数值区间只扩不缩');
@@ -570,22 +531,25 @@ ageApp.setTable('Sheet1', 1, 1, ageRows(20, 40));   // 21 个不同值
 ageApp.setTable('Sheet2', 1, 1, ageRows(20, 46));   // 27 个不同值
 ageApp.setTable('Sheet3', 1, 1, ageRows(25, 30));   // 更窄的一批
 
-// 第一批：区间刚好用完 21 个整数
+// 第一批：手动把区间收窄到刚好 21 个整数，模拟用户改窄后的记忆
 ageApp.select('Sheet1', 1, 1, 22, 1);
 let av = Engine.loadVault(ageApp);
-Engine.applyMask(Engine.hydrate(Engine.analyze(ageApp, {}), av), av, {});
+let am1 = Engine.hydrate(Engine.analyze(ageApp, {}), av);
+am1.columns[0].cfg.min = 20;
+am1.columns[0].cfg.max = 40;
+Engine.applyMask(am1, av, {});
 Engine.saveVault(ageApp, av);
 const fakeOf28 = ageApp.getCell('Sheet1', 10, 1);
 ok(fakeOf28 !== 28 && typeof fakeOf28 === 'number', '第一批 28 → ' + fakeOf28);
-ok(Engine.loadVault(ageApp).settings['年龄'].max === 43,
-    '记住的区间是数据范围再留出空槽：' + JSON.stringify(Engine.loadVault(ageApp).settings['年龄']));
+ok(Engine.loadVault(ageApp).settings['年龄'].max === 40,
+    '记住的是收窄后的区间：' + JSON.stringify(Engine.loadVault(ageApp).settings['年龄']));
 
-// 第二批：值域扩到 20~46，记忆里上限 43 也不够 27 个值用的 30 个槽
+// 第二批：默认容量保底 1024 槽，记忆里的上限 40 只扩不缩
 ageApp.select('Sheet2', 1, 1, 28, 1);
 av = Engine.loadVault(ageApp);
 let am = Engine.hydrate(Engine.analyze(ageApp, {}), av);
-ok(am.columns[0].cfg.min === 20 && am.columns[0].cfg.max === 49,
-    '区间并到本批数据范围：' + am.columns[0].cfg.min + '~' + am.columns[0].cfg.max);
+ok(am.columns[0].cfg.min === 20 && am.columns[0].cfg.max === 1043,
+    '区间并到本批默认容量：' + am.columns[0].cfg.min + '~' + am.columns[0].cfg.max);
 let aErr = null;
 try { Engine.applyMask(am, av, {}); } catch (e) { aErr = e.message; }
 ok(aErr === null, '值域变大不再中断' + (aErr ? '，实际报错：' + aErr : ''));
@@ -593,9 +557,9 @@ ok(ageApp.getCell('Sheet2', 10, 1) === fakeOf28,
     '28 在新 sheet 沿用第一批的假值：' + ageApp.getCell('Sheet2', 10, 1));
 Engine.saveVault(ageApp, av);
 const numSigs = Object.keys(Engine.loadVault(ageApp).maps).filter(s => s.indexOf('num|') === 0);
-ok(numSigs.length === 2 && numSigs.some(s => s.indexOf('|20|49|') > 0) && numSigs.some(s => s.indexOf('|20|43|') > 0),
+ok(numSigs.length === 2 && numSigs.some(s => s.indexOf('|20|1043|') > 0) && numSigs.some(s => s.indexOf('|20|40|') > 0),
     '窄桶已并到新区间，同时保留 Sheet1 区域仍引用的旧桶：' + numSigs.join(','));
-ok(Engine.loadVault(ageApp).settings['年龄'].max === 49, '区间扩张后同步写回记忆');
+ok(Engine.loadVault(ageApp).settings['年龄'].max === 1043, '区间扩张后同步写回记忆');
 
 // 第三批：数据更窄，区间不缩，已映射的原值不再新建记录
 ageApp.select('Sheet3', 1, 1, 7, 1);
@@ -622,13 +586,16 @@ function moneyRows(values, header) {
 const moneyApp = new MockWPS();
 moneyApp.ActiveWorkbook.addSheet('Sheet2');
 const ints = [];
-for (let v = 100; v <= 110; v++) { ints.push(v); }
+for (let v = 100; v <= 1123; v++) { ints.push(v); }
 moneyApp.setTable('Sheet1', 1, 1, moneyRows(ints));
 moneyApp.setTable('Sheet2', 1, 1, moneyRows([100, 100.5, 101, 101.5, 102, 102.5]));
 
-moneyApp.select('Sheet1', 1, 1, 12, 1);
+moneyApp.select('Sheet1', 1, 1, ints.length + 1, 1);
 let mv = Engine.loadVault(moneyApp);
-Engine.applyMask(Engine.hydrate(Engine.analyze(moneyApp, {}), mv), mv, {});
+let m1a = Engine.hydrate(Engine.analyze(moneyApp, {}), mv);
+m1a.columns[0].cfg.min = 100;
+m1a.columns[0].cfg.max = 1123;   // 手动收窄到 1024 个整数槽，正好用满
+Engine.applyMask(m1a, mv, {});
 Engine.saveVault(moneyApp, mv);
 const fake100 = moneyApp.getCell('Sheet1', 2, 1);
 ok(typeof fake100 === 'number' && fake100 !== 100, '第一批 100 → ' + fake100);
@@ -644,8 +611,8 @@ ok(mErr === null, '带小数的金额不再整列失败' + (mErr ? '，实际报
 ok(moneyApp.getCell('Sheet2', 2, 1) === fake100, '100 在新 sheet 仍是同一个假值');
 const moneySigs = Object.keys(mv.maps);
 ok(moneySigs.length === 2 &&
-    moneySigs.some(s => /^num\|uniform\|100\|112\|1\|/.test(s)) &&
-    moneySigs.some(s => /^num\|uniform\|100\|112\|0\|/.test(s)),
+    moneySigs.some(s => /^num\|uniform\|100\|1123\|1\|/.test(s)) &&
+    moneySigs.some(s => /^num\|uniform\|100\|1123\|0\|/.test(s)),
     '整数桶并到带小数的签名下，旧桶保留给仍在引用的区域：' + moneySigs.join(','));
 
 // 整数区间还有空槽时不给整列添小数点：2.5 换成整数就够了
@@ -665,10 +632,10 @@ Engine.applyMask(u2, uv, {});
 ok(Number.isInteger(unitApp.getCell('Sheet2', 4, 1)),
     '102.5 换成整数：' + unitApp.getCell('Sheet2', 4, 1));
 
-/* ---------- 26. 默认区间留出空槽：结果不再是原列的多重集 ---------- */
-console.log('\n[26] 默认区间留空槽，避免"旋转式"泄露');
+/* ---------- 26. 默认区间按格子数扩容并保底 1024 槽：结果不再是原列的多重集 ---------- */
+console.log('\n[26] 默认区间按格子数扩容，避免"旋转式"泄露');
 // 铺满的整列置换等于把原列整体旋转：排序后一模一样，知道一个真实值就能反推整列。
-// 所以默认区间按不同值个数留 10% 余量（至少空一格），置换条件不再成立。
+// 默认容量按非空格子数的 1.5 倍、至少 1024 槽，置换条件不再成立。
 const idRows = [['工号']];
 for (let i = 1; i <= 300; i++) { idRows.push([i]); }
 const idApp = new MockWPS();
@@ -676,7 +643,7 @@ idApp.setTable('Sheet1', 1, 1, idRows);
 idApp.select('Sheet1', 1, 1, idRows.length, 1);
 const idVault = Engine.loadVault(idApp);
 const idModel = Engine.hydrate(Engine.analyze(idApp, {}), idVault);
-ok(idModel.columns[0].cfg.max === 330, '300 个值给 330 个槽：区间 1~' + idModel.columns[0].cfg.max);
+ok(idModel.columns[0].cfg.max === 1024, '300 个格子保底 1024 槽：区间 1~' + idModel.columns[0].cfg.max);
 Engine.applyMask(idModel, idVault, {});
 const idOut = [];
 for (let r = 2; r <= idRows.length; r++) { idOut.push(idApp.getCell('Sheet1', r, 1)); }
@@ -688,16 +655,16 @@ ok(JSON.stringify(idSorted) !== JSON.stringify(origSorted),
     '排序后与原列不同（多重集不再相同），假值 ' + idSorted[0] + '~' + idSorted[299]);
 const idDiffs = idOut.map((x, i) => (x - 1 - i + 300) % 300);
 ok(new Set(idDiffs).size > 1, '位次差不恒定，知道单个真实值也反推不出整列');
-// 值域本来就铺不满时不撑区间：这条规则只补空槽，不额外放大
+// 值域本来就铺不满时也按 1024 槽下限撑开，空槽始终存在
 const wideAge = [];
 for (let a = 20; a <= 60; a += 4) { wideAge.push(a); }
 const wideCfg = Engine.defaultCfg('年龄', wideAge);
-ok(wideCfg.min === 20 && wideCfg.max === 60,
-    '11 个值铺不满 20~60 时区间不变：' + wideCfg.min + '~' + wideCfg.max);
+ok(wideCfg.min === 20 && wideCfg.max === 1043,
+    '11 个稀疏值也保底 1024 槽：' + wideCfg.min + '~' + wideCfg.max);
 
-/* ---------- 27. 小数列第一批就要留空槽 ---------- */
-console.log('\n[27] 小数列也要留空槽');
-// 20.1 / 20.2 / 20.3 三个值铺满三个槽时，逐个生成会在最后一个值上撞自己的原值
+/* ---------- 27. 小数列同样按格子数扩容、保底 1024 槽 ---------- */
+console.log('\n[27] 小数列也按 1024 槽下限');
+// 20.1 / 20.2 / 20.3 三个值也保底 1024 个 0.1 槽，最后一个值不会撞自己的原值
 const tinyApp = new MockWPS();
 tinyApp.ActiveWorkbook.addSheet('Sheet2');
 tinyApp.setTable('Sheet1', 1, 1, [['年龄'], [20.1], [20.2], [20.3]]);
@@ -707,7 +674,7 @@ tinyApp.setTable('Sheet2', 1, 1, bigRows);
 tinyApp.select('Sheet1', 1, 1, 4, 1);
 let tinyVault = Engine.loadVault(tinyApp);
 let tinyModel = Engine.hydrate(Engine.analyze(tinyApp, {}), tinyVault);
-ok(tinyModel.columns[0].cfg.max === 20.4, '三个小数也给四个槽：20.1~' + tinyModel.columns[0].cfg.max);
+ok(tinyModel.columns[0].cfg.max === 122.4, '三个小数也给 1024 槽：20.1~' + tinyModel.columns[0].cfg.max);
 let tinyErr = null;
 try { Engine.applyMask(tinyModel, tinyVault, {}); } catch (e) { tinyErr = e.message; }
 ok(tinyErr === null, '第一批不再卡在最后一个值上' + (tinyErr ? '：' + tinyErr : ''));
@@ -720,7 +687,7 @@ Engine.saveVault(tinyApp, tinyVault);
 tinyApp.select('Sheet2', 1, 1, bigRows.length, 1);
 tinyVault = Engine.loadVault(tinyApp);
 const tinyModel2 = Engine.hydrate(Engine.analyze(tinyApp, {}), tinyVault);
-ok(tinyModel2.columns[0].cfg.max === 66,
+ok(tinyModel2.columns[0].cfg.max === 1043,
     '区间并到本批数据：' + tinyModel2.columns[0].cfg.min + '~' + tinyModel2.columns[0].cfg.max);
 let tinyErr2 = null;
 try { Engine.applyMask(tinyModel2, tinyVault, {}); } catch (e) { tinyErr2 = e.message; }
@@ -840,28 +807,35 @@ ok(bigIdApp29.getCell('Sheet1', 2, 1) !== 13800138000, '编号已替换：' + bi
 ok(Engine.assignExact === undefined && typeof Engine.prepareMask === 'function',
     '新入口只在 Engine 上暴露 prepareMask/writeMask，assignExact 走 _internal');
 
-/* ---------- 30. 版本字段优先，不误改新桶 ---------- */
-console.log('\n[30] migrateVault 只迁移真正的旧格式');
-const migApp30 = new MockWPS();
-migApp30.setTable('Sheet1', 1, 1, [['姓名'], ['张三']]);
-const migVault30 = Engine.loadVault(migApp30);
-migVault30.maps['text|id|4'] = { 's:张三': 'id0001' };
-migVault30.maps['text|zh|姓名|1'] = { 's:李四': '姓名7' };
-Engine.saveVault(migApp30, migVault30);
-const migLoaded30 = Engine.loadVault(migApp30);
-ok(!!migLoaded30.maps['text|id|4'] && migLoaded30.maps['text|id|4']['s:张三'] === 'id0001',
-    'v>=2 的 text|id|4 新桶不改名');
-ok(!!migLoaded30.maps['text|zh|姓名|1'], 'v>=2 时 text|zh|... 也按新格式处理，不再二次迁移');
+/* ---------- 30. 旧版本记录直接拒绝，不迁移 ---------- */
+console.log('\n[30] 旧版本记录直接拒绝，不迁移');
+function writeOldVault(version) {
+    const a = new MockWPS();
+    const v = Engine.loadVault(a);
+    if (version == null) { delete v.v; } else { v.v = version; }
+    v.maps['text'] = { 's:张三': '姓名ABC12' };
+    v.ranges = [{ s: 'Sheet1', r1: 2, c1: 1, r2: 2, c2: 1, sigs: { '1': 'text' } }];
+    Engine.saveVault(a, v);
+    return a;
+}
+let err30 = null;
+try { Engine.loadVault(writeOldVault(3)); } catch (e) { err30 = e.message; }
+ok(!!err30 && /旧版本/.test(err30) && /v3/.test(err30), 'v3 记录明确拒绝：' + err30);
+let err30b = null;
+try { Engine.loadVault(writeOldVault(null)); } catch (e) { err30b = e.message; }
+ok(!!err30b && /v无/.test(err30b), '没有版本字段的旧记录也拒绝：' + err30b);
+const curVault30 = Engine.loadVault(writeOldVault(4));
+ok(curVault30.v === 4 && curVault30.maps['text']['s:张三'] === '姓名ABC12',
+    '当前版本照常加载：v=' + curVault30.v);
 
-const legacyApp30 = new MockWPS();
-legacyApp30.setTable('Sheet1', 1, 1, [['姓名'], ['张三']]);
-const legacyVault30 = Engine.loadVault(legacyApp30);
-delete legacyVault30.v;   // 真实旧文档没有版本字段
-legacyVault30.maps['text|zh|姓名|1'] = { 's:张三': '姓名3' };
-Engine.saveVault(legacyApp30, legacyVault30);
-const migrated30 = Engine.loadVault(legacyApp30);
-ok(!migrated30.maps['text|zh|姓名|1'] && !!migrated30.maps['text|姓名|1'] && migrated30.v === 2,
-    '无版本字段的旧桶照常迁移并写回 v=2：' + Object.keys(migrated30.maps).join(','));
+const badCfgApp30 = new MockWPS();
+badCfgApp30.setTable('Sheet1', 1, 1, [['账号'], ['A001']]);
+badCfgApp30.select('Sheet1', 1, 1, 2, 1);
+const badCfgVault30 = Engine.loadVault(badCfgApp30);
+badCfgVault30.settings['账号'] = { mode: 'mixed', prefix: 'x' };
+let badCfgErr30 = null;
+try { Engine.hydrate(Engine.analyze(badCfgApp30, {}), badCfgVault30); } catch (e) { badCfgErr30 = e.message; }
+ok(!!badCfgErr30 && /不可识别/.test(badCfgErr30), '当前版本里的未知模式明确拒绝：' + badCfgErr30);
 
 /* ---------- 31. loadVault 区分"新文档"与"损坏" ---------- */
 console.log('\n[31] loadVault 不把"损坏"当"新文档"');
@@ -934,7 +908,7 @@ ok(JSON.stringify(Engine.loadVault(atomApp32).maps) === JSON.stringify(atomVault
      '整块写入后内容完整（含新增记录）');
 
 // (c1) 宿主静默吞掉赋值：读回校验必须发现，并回滚到上一份
-const tinyNew32 = { v: 2, settings: {}, maps: {}, ranges: [] };   // 新密文只有 1 片
+const tinyNew32 = { v: 4, settings: {}, maps: {}, ranges: [], marks: [] };   // 新密文只有 1 片
 let ignoredOnce32 = false;
 atomApp32.setWriteHook(function (info) {
     if (!ignoredOnce32 && info.sheet === Engine.VAULT_SHEET && info.col === 1 && info.row === 2) {
@@ -1112,8 +1086,8 @@ FR33(unitRanges33, 'S', 2, 1, 6, 1);
 ok(unitRanges33.ranges.length === 1 && unitRanges33.ranges[0].c1 === 2,
     '扣掉第 1 列时第 2 列记录保留：' + JSON.stringify(unitRanges33.ranges));
 
-/* ---------- 34. 全局兜底只在唯一映射时使用 ---------- */
-console.log('\n[34] 全局兜底只在假值唯一时使用，冲突计入 ambiguous');
+/* ---------- 34. 无签名或签名桶缺失时绝不猜原值 ---------- */
+console.log('\n[34] 无签名或签名桶缺失时保持不动，计入 ambiguous');
 const ambApp34 = new MockWPS();
 ambApp34.setTable('Sheet1', 1, 1, [['姓名'], ['X1']]);
 ambApp34.select('Sheet1', 1, 1, 2, 1);
@@ -1276,16 +1250,17 @@ function agesRows40(from, to) {
 const ages40a = agesRows40(20, 40), ages40b = agesRows40(20, 46);
 app40.setTable('Sheet1', 1, 1, ages40a);
 app40.setTable('Sheet2', 1, 1, ages40b);
-function mask40(sheet, rows) {
+function mask40(sheet, rows, narrow) {
     app40.select(sheet, 1, 1, rows.length, 1);
     const vault = Engine.loadVault(app40);
     const model = Engine.analyze(app40, {});
     Engine.hydrate(model, vault);
+    if (narrow) { model.columns[0].cfg.min = 20; model.columns[0].cfg.max = 40; }
     const plan = Engine.prepareMask(model, vault);
     Engine.saveVault(app40, vault);
     Engine.writeMask(plan);
 }
-mask40('Sheet1', ages40a);
+mask40('Sheet1', ages40a, true);   // 手动收窄到 20~40，让第二批必然放宽签名
 const sigs40a = Object.keys(Engine.loadVault(app40).maps);
 ok(sigs40a.length === 1, '先映射 Sheet1，只有 1 个桶：' + sigs40a.join(','));
 mask40('Sheet2', ages40b);   // 放宽区间：旧桶被并入新桶，但 Sheet1 区域仍引用旧签名
@@ -1308,42 +1283,26 @@ for (var r40 = 2; r40 <= ages40b.length; r40++) { sheet2Vals40.push(app40.getCel
 ok(sheet2Vals40.join(',') === ages40b.slice(1).map(function (x) { return x[0]; }).join(','),
     'Sheet2 逐格还原正确');
 
-/* ---------- 41. 旧文档迁移撞值丢记录后，旧格式区域不猜原值 ---------- */
-console.log('\n[41] 旧文档迁移撞值后，旧格式区域宁可不还原也不猜错');
+/* ---------- 41. 区域没有签名时保持不动，计入 ambiguous ---------- */
+console.log('\n[41] 区域没有签名时保持不动，计入 ambiguous');
 const app41 = new MockWPS();
 app41.setTable('Sheet1', 1, 1, [['姓名'], ['姓名3']]);
-const legacy41 = {
+const noSig41 = {
+    v: 4,
     settings: {},
-    maps: {
-        'text|zh|姓名|1': { 's:张三': '姓名3' },
-        'text|en|姓名|1': { 's:李四': '姓名3' }
-    },
-    ranges: [{ s: 'Sheet1', r1: 2, c1: 1, r2: 2, c2: 1 }]
+    maps: { 'text': { 's:张三': '姓名3' } },
+    ranges: [{ s: 'Sheet1', r1: 2, c1: 1, r2: 2, c2: 1 }],
+    marks: []
 };
-Engine.saveVault(app41, legacy41);
+Engine.saveVault(app41, noSig41);
 const loaded41 = Engine.loadVault(app41);
-ok(loaded41.migrated && loaded41.migrated.dropped === 1,
-    '迁移搬桶撞值丢 1 条记录：' + JSON.stringify(loaded41.migrated));
 app41.select('Sheet1', 1, 1, 2, 1);
 const rev41 = Engine.revert(Engine.analyze(app41, {}), loaded41, {});
-ok(app41.getCell('Sheet1', 2, 1) === '姓名3', '旧格式区域保持假值，不写别人的原值');
+ok(app41.getCell('Sheet1', 2, 1) === '姓名3', '没有签名的区域保持假值，不猜原值');
 ok(rev41.hit === 0 && rev41.ambiguous === 1,
     '计入 ambiguous：hit=' + rev41.hit + ' ambiguous=' + rev41.ambiguous);
-
-// 对照：迁移没有丢记录时，旧格式区域的唯一映射仍可正常还原
-const app41b = new MockWPS();
-app41b.setTable('Sheet1', 1, 1, [['姓名'], ['姓名3']]);
-const legacy41b = {
-    settings: {},
-    maps: { 'text|zh|姓名|1': { 's:张三': '姓名3' } },
-    ranges: [{ s: 'Sheet1', r1: 2, c1: 1, r2: 2, c2: 1 }]
-};
-Engine.saveVault(app41b, legacy41b);
-const loaded41b = Engine.loadVault(app41b);
-ok(!loaded41b.migrated || loaded41b.migrated.dropped === 0, '对照文档迁移无丢失');
-app41b.select('Sheet1', 1, 1, 2, 1);
-const rev41b = Engine.revert(Engine.analyze(app41b, {}), loaded41b, {});
-ok(rev41b.hit === 1 && app41b.getCell('Sheet1', 2, 1) === '张三', '无丢失的旧文档仍能安全还原');
+ok(loaded41.ranges.length === 1 && rev41.trimmed === 0,
+    '一格都没还原（hit=0）时不裁剪区域记录');
 
 /* ---------- 42. 宽数值区间快速返回，不物化大数组 ---------- */
 console.log('\n[42] 跨百万的数值区间不物化大数组');
@@ -1601,29 +1560,30 @@ ok(colorApp48.getBorder('Sheet1', 2, 3, EDGE_TOP).c === 0, '去边框后没有�
 console.log('\n[49] 重叠区域只画一块边框，清除无残留且不重复计数');
 const ovApp49 = freshApp();
 const ovVault49 = Engine.loadVault(ovApp49);
-function mask49(selRows, prefix) {
-    ovApp49.select('Sheet1', 1, 1, selRows, 1);
+function mask49(selRows, max) {
+    ovApp49.select('Sheet1', 1, 3, selRows, 1);
     const model49 = Engine.hydrate(Engine.analyze(ovApp49, {}), ovVault49);
-    model49.columns[0].cfg = Object.assign({}, model49.columns[0].cfg, { prefix: prefix });
+    model49.columns[0].cfg = Object.assign({}, model49.columns[0].cfg,
+        { mode: 'number', dist: 'uniform', dec: 0, min: 100, max: max });
     const plan49 = Engine.prepareMask(model49, ovVault49);
     Engine.saveVault(ovApp49, ovVault49);
     Engine.writeMask(plan49);
     return plan49;
 }
-mask49(6, '姓名');      // 映射 A1:A6 → 记录 A2:A6
-const ovOverlapPlan49 = mask49(11, '其他');   // 改前缀后再映射 A1:A11：旧记录与新区域重叠
+mask49(6, 199);      // 映射 C1:C6 → 记录 C2:C6
+const ovOverlapPlan49 = mask49(11, 299);   // 换数值区间 = 换签名后再映射 C1:C11：旧记录与新区域重叠
 ok(ovVault49.ranges.length === 2, '新旧签名不同 → 留下两条重叠区域，实际 ' + ovVault49.ranges.length);
 ok(ovOverlapPlan49.stats.marked === 1 && ovVault49.marks.length === 1,
     '只画 1 块边框、只记 1 条：' + JSON.stringify(ovVault49.marks.map(m => [m.r1, m.r2])));
 ok(ovVault49.marks[0].r1 === 2 && ovVault49.marks[0].r2 === 11 &&
-    ovVault49.marks[0].c1 === 1 && ovVault49.marks[0].c2 === 1,
-    '并集合并成 A2:A11 一整块：' + JSON.stringify(ovVault49.marks[0]));
-ok(sameEdge(ovApp49.getBorder('Sheet1', 2, 1, EDGE_TOP), MARK_EDGE) &&
-    sameEdge(ovApp49.getBorder('Sheet1', 11, 1, EDGE_BOTTOM), MARK_EDGE),
+    ovVault49.marks[0].c1 === 3 && ovVault49.marks[0].c2 === 3,
+    '并集合并成 C2:C11 一整块：' + JSON.stringify(ovVault49.marks[0]));
+ok(sameEdge(ovApp49.getBorder('Sheet1', 2, 3, EDGE_TOP), MARK_EDGE) &&
+    sameEdge(ovApp49.getBorder('Sheet1', 11, 3, EDGE_BOTTOM), MARK_EDGE),
     '整块外边框是标记样式，没有在中间留下重叠紫线');
-ok(sameEdge(ovApp49.getBorder('Sheet1', 6, 1, EDGE_LEFT), MARK_EDGE) &&
-    sameEdge(ovApp49.getBorder('Sheet1', 6, 1, EDGE_RIGHT), MARK_EDGE),
-    '外框左右边也贯通 A2:A11（xlNone 边不再被不同 Weight 误判成混合边）');
+ok(sameEdge(ovApp49.getBorder('Sheet1', 6, 3, EDGE_LEFT), MARK_EDGE) &&
+    sameEdge(ovApp49.getBorder('Sheet1', 6, 3, EDGE_RIGHT), MARK_EDGE),
+    '外框左右边也贯通 C2:C11（xlNone 边不再被不同 Weight 误判成混合边）');
 let ovB49 = true;
 [EDGE_TOP, EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT].forEach(function (idx) {
     if (ovVault49.marks[0].b[String(idx)] === null) { ovB49 = false; }
@@ -1634,14 +1594,14 @@ ok(ovClear49.cleared === 1, '重叠的两块旧实现会重复计数，现在只
 ok(ovVault49.marks.length === 0, '标记记录清空');
 let ovLeft49 = 0;
 for (let r = 2; r <= 11; r++) {
-    if (ovApp49.getBorder('Sheet1', r, 1, EDGE_LEFT).ls === MARK_EDGE.ls ||
-        ovApp49.getBorder('Sheet1', r, 1, EDGE_RIGHT).ls === MARK_EDGE.ls) { ovLeft49++; }
+    if (ovApp49.getBorder('Sheet1', r, 3, EDGE_LEFT).ls === MARK_EDGE.ls ||
+        ovApp49.getBorder('Sheet1', r, 3, EDGE_RIGHT).ls === MARK_EDGE.ls) { ovLeft49++; }
 }
-ok(ovLeft49 === 0 && ovApp49.getBorder('Sheet1', 2, 1, EDGE_TOP).ls === -4142,
+ok(ovLeft49 === 0 && ovApp49.getBorder('Sheet1', 2, 3, EDGE_TOP).ls === -4142,
     '清除后没有残留紫线（残留 ' + ovLeft49 + ' 条），外边框恢复成无边框');
 // 记录又丢了（旧失败态）：区域仍登记着、表上还有紫线，但 marks 记录没了
 ok(ovVault49.ranges.length === 2, '旧失败态：区域记录还在（仍算已映射）');
-const ovRng49 = ovApp49.sheets[0].Range(ovApp49.sheets[0].Cells.Item(2, 1), ovApp49.sheets[0].Cells.Item(11, 1));
+const ovRng49 = ovApp49.sheets[0].Range(ovApp49.sheets[0].Cells.Item(2, 3), ovApp49.sheets[0].Cells.Item(11, 3));
 [EDGE_TOP, EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT].forEach(function (idx) {
     const b49 = ovRng49.Borders.Item(idx);
     b49.Color = MARK_EDGE.c;
@@ -1650,7 +1610,7 @@ const ovRng49 = ovApp49.sheets[0].Range(ovApp49.sheets[0].Cells.Item(2, 1), ovAp
 });
 ovVault49.marks = [];
 const ovFallback49 = Engine.clearAllMarks(ovApp49, ovVault49);
-ok(ovFallback49.cleared === 1 && ovApp49.getBorder('Sheet1', 5, 1, EDGE_LEFT).ls === -4142,
+ok(ovFallback49.cleared === 1 && ovApp49.getBorder('Sheet1', 5, 3, EDGE_LEFT).ls === -4142,
     '没有记录时按并集区域清 1 块，不重复计数，实际 ' + ovFallback49.cleared);
 
 /* ---------- 50. revert 一格都没还原时不裁剪区域、不动边框记录 ---------- */
@@ -2426,119 +2386,6 @@ ok(app68c.getCell('Sheet1', 2, 1) === '008081' && app68c.getCell('Sheet1', 3, 2)
     JSON.stringify([app68c.getCell('Sheet1', 2, 1), app68c.getCell('Sheet1', 3, 2)]));
 ok(fail68c.v.ranges.length === 0, '快照逐格消费完，失败列记录被删掉：' + fail68c.v.ranges.length);
 
-/* ---------- 69. 旧 mixed 桶 digit-string 假值：新 number 假值不得 loose 碰撞 ---------- */
-console.log('\n[69] 旧 mixed 桶 digit-string 假值不再与新 number 假值碰撞');
-// 旧版 genMixed 给数字生成 digit-string（'58'），真机常规格式会把它强转成 number 58。
-// 新代码生成数字假值要同时避开旧假值的 typed（'n:58'）与 loose（'58'）两种形态；
-// 否则新假值 58 会盖住旧格 58 的还原目标：revert 先查 typed，把旧原值 42 还原成 59/60。
-const app69 = coerceApp68([['账号'], [42], ['王小明']]);
-// 旧文档现场：42 的单元格已被旧假值 58 覆盖，宿主把 digit-string 变成了 number；文本假值保持文本
-app69.setTable('Sheet1', 2, 1, [[58]]);
-app69.setTable('Sheet1', 3, 1, [['账号6']]);
-const v69 = Engine.loadVault(app69);
-v69.maps['mixed'] = { 'n:42': '58', 's:王小明': '账号6' };
-v69.ranges = [{ s: 'Sheet1', r1: 2, c1: 1, r2: 3, c2: 1, sigs: { '1': 'mixed' } }];
-// 追加新行 58 / 59 / 新人，只选中新增行脱敏
-app69.setTable('Sheet1', 4, 1, [[58], [59], ['新人']]);
-app69.select('Sheet1', 4, 1, 3, 1);
-const realRandom69 = Math.random;
-Math.random = function () { return 0; };   // 固定随机 0：修复前 orig=59 会稳定拿到假值 58
-let stats69 = null, err69 = null;
-try { stats69 = Engine.applyMask(Engine.hydrate(Engine.analyze(app69, {}), v69), v69, {}); }
-catch (e) { err69 = e; }
-finally { Math.random = realRandom69; }
-ok(!err69 && !!stats69 && stats69.created === 3,
-    '新增行脱敏成功（新建 2 个数字 + 1 个文本映射）：' + (err69 ? err69.message : JSON.stringify(stats69)));
-const bucket69 = v69.maps['mixed'];
-const newFakes69 = [bucket69['n:58'], bucket69['n:59']];
-ok(newFakes69[0] != null && newFakes69[1] != null &&
-    newFakes69.every(function (f) { return String(f) !== '58'; }),
-    '新 number 假值避开了旧假值的 loose 形态 58：' + JSON.stringify(newFakes69));
-// 反查索引是 revert 实际用的结构：新假值既不能占 typed 'n:58'（数字 58），
-// 也不能占 loose '58'（旧 digit-string 假值被宿主转成的 number）
-const idx69 = Engine._internal.buildIndex(v69);
-const g69 = idx69.global;
-ok(!g69.typedConflict['n:58'] && !Object.prototype.hasOwnProperty.call(idx69.bySig['mixed'].typed, 'n:58'),
-    'typed 索引没有新条目占用 n:58（revert 不会把旧格 58 指向新原值）');
-ok(!g69.looseConflict['58'] && g69.loose['58'] === 'n:42',
-    'loose 索引里 58 仍唯一指向旧原值 n:42（无 loose 冲突）');
-app69.select('Sheet1', 1, 1, 6, 1);
-const rev69 = Engine.revert(Engine.hydrate(Engine.analyze(app69, {}), v69), v69, {});
-ok(app69.getCell('Sheet1', 2, 1) === 42,
-    '旧原值 42 还原正确（未被写坏成 59/60）：' + JSON.stringify(app69.getCell('Sheet1', 2, 1)));
-ok(app69.getCell('Sheet1', 3, 1) === '王小明',
-    '旧文本行也还原：' + JSON.stringify(app69.getCell('Sheet1', 3, 1)));
-ok(app69.getCell('Sheet1', 4, 1) === 58 && app69.getCell('Sheet1', 5, 1) === 59 &&
-    app69.getCell('Sheet1', 6, 1) === '新人',
-    '新增行原值全部还原：' + JSON.stringify([
-        app69.getCell('Sheet1', 4, 1), app69.getCell('Sheet1', 5, 1), app69.getCell('Sheet1', 6, 1)]));
-ok(rev69.miss === 0, '整列反映射无未命中：miss=' + rev69.miss);
-
-/* ---------- 70. 混合列分批脱敏：已发出的 number 假值计入区间容量 ---------- */
-console.log('\n[70] 混合列分批脱敏：旧 number 假值计入区间容量');
-// numberCfgOf 只按本批数据算区间，桶里已经发出去的 number 假值仍占着槽位：
-// 分批脱敏时新数字会撞满旧槽位，逐个生成必然抛「数值区间不够用」。
-// 固定种子 PRNG 让第一批假值稳定占掉第二批区间里的槽位（修复前这里必失败）。
-function mulberry32(a) {
-    return function () {
-        a |= 0; a = (a + 0x6D2B79F5) | 0;
-        var t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
-const realRandom70 = Math.random;
-const rows70 = [['编号']];
-for (let i = 0; i < 100; i++) { rows70.push([1000 + i]); }
-rows70.push(['混合文本']);
-const app70 = coerceApp68(rows70);
-const v70 = Engine.loadVault(app70);
-let first70 = null;
-Math.random = mulberry32(1);
-try { first70 = Engine.applyMask(Engine.hydrate(Engine.analyze(app70, {}), v70), v70, {}); }
-finally { Math.random = realRandom70; }
-ok(!!first70 && first70.written === 101,
-    '第一批 100 个数字 + 1 个文本全部脱敏：' + (first70 && first70.written));
-const oldNums70 = [];
-Object.keys(v70.maps['mixed']).forEach(function (k) {
-    const mv = v70.maps['mixed'][k];
-    if (typeof mv === 'number') { oldNums70.push(mv); }
-});
-const occupied70 = oldNums70.filter(function (v) { return v >= 1100 && v <= 1110; }).length;
-ok(occupied70 >= 3,
-    '前置：第一批 number 假值已占住第二批区间 [1100,1110] 的 ' + occupied70 + ' 个槽位');
-const appended70 = [];
-for (let i = 0; i < 11; i++) { appended70.push([1100 + i]); }
-appended70.push(['新文本']);
-app70.setTable('Sheet1', rows70.length + 1, 1, appended70);
-app70.select('Sheet1', rows70.length + 1, 1, appended70.length, 1);
-let second70 = null, err70 = null;
-Math.random = mulberry32(2);
-try { second70 = Engine.applyMask(Engine.hydrate(Engine.analyze(app70, {}), v70), v70, {}); }
-catch (e) { err70 = e; }
-finally { Math.random = realRandom70; }
-ok(!err70 && !!second70 && second70.written === 12,
-    '第二批只脱敏新增行成功（不再报区间不够用）：' + (err70 ? err70.message : JSON.stringify(second70)));
-const bucket70 = v70.maps['mixed'];
-const fakes70 = [];
-for (let i = 0; i < 11; i++) { fakes70.push(bucket70['n:' + (1100 + i)]); }
-ok(fakes70.every(function (f) { return typeof f === 'number'; }), '前置：11 个新数字都有假值映射');
-ok(new Set(fakes70).size === fakes70.length,
-    '11 个新 number 假值两两不同：' + JSON.stringify(fakes70));
-ok(fakes70.some(function (f) { return f > 1112; }),
-    '区间按已占槽位撑到 1112 以上（本批区间原本只到 1112）：' + JSON.stringify(fakes70));
-app70.select('Sheet1', 1, 1, rows70.length + appended70.length, 1);
-const rev70 = Engine.revert(Engine.hydrate(Engine.analyze(app70, {}), v70), v70, {});
-let back70 = true;
-for (let i = 0; i < 11; i++) {
-    if (app70.getCell('Sheet1', rows70.length + 1 + i, 1) !== 1100 + i) { back70 = false; }
-}
-ok(back70, '新增 11 行整列反映射后原值精确还原');
-ok(app70.getCell('Sheet1', 2, 1) === 1000 && app70.getCell('Sheet1', 101, 1) === 1099,
-    '第一批原值也正确还原：' +
-    JSON.stringify([app70.getCell('Sheet1', 2, 1), app70.getCell('Sheet1', 101, 1)]));
-ok(rev70.miss === 0, '整列反映射无未命中：miss=' + rev70.miss);
-
 // 值相等按引擎的 loose 语义比（宿主可能把数字形状文本强转成数字）
 function looseEq72(a, b) {
     return String(a) === String(b);
@@ -2662,46 +2509,6 @@ ok(rev71b.hit === 6 && rev71b.skippedPartial === 6,
 ok(rev71b.partialTrimmed === 12 && fail71b.vault.ranges.length === 0,
     '12 格快照全部核对消费，区域记录删掉');
 
-// 71c 混合数字列同场景：数字和文本都要按快照逐格还原，且不得改到别的列
-const rows71c = [['混合']];
-for (let i = 0; i < 20; i++) { rows71c.push([1000 + i * 2]); rows71c.push(['文本' + i]); }
-const app71c = new MockWPS();
-app71c.setTable('Sheet1', 1, 1, rows71c);
-app71c.select('Sheet1', 1, 1, rows71c.length, 1);
-const v71c = Engine.loadVault(app71c);
-const plan71c = Engine.prepareMask(Engine.hydrate(Engine.analyze(app71c, {}), v71c), v71c, {});
-ok(plan71c.columns.length === 1 && plan71c.columns[0].col.cfg.mode === 'mixed',
-    '前置：单个混合列（数字/文本交替）');
-let phase71c = 0;
-app71c.setWriteHook(function (info) {
-    phase71c++;
-    if (phase71c === 1) {
-        for (let r0 = 0; r0 < info.rows; r0++) {
-            let raw = info.value[r0][0];
-            if (typeof raw === 'string') { raw = raw.replace(/^'/, ''); }
-            app71c.grid[info.sheet + '!' + (info.row + r0) + ',' + info.col] = raw;
-        }
-        return 'throw';
-    }
-    return 'ignore';                                   // 回滚被吞，整列仍是假值
-});
-let err71c = null;
-try { Engine.writeMask(plan71c); } catch (e) { err71c = e; }
-app71c.clearWriteHook();
-ok(!!err71c && err71c.rollback.failedColumns.join(',') === '1' && v71c.ranges.length === 1 &&
-    !!v71c.ranges[0].partial && v71c.ranges[0].partial.values.length === 40,
-    '混合列回滚失败：只保留它自己的 partial 记录（40 格快照）');
-app71c.select('Sheet1', 1, 1, rows71c.length, 1);
-const rev71c = Engine.revert(Engine.hydrate(Engine.analyze(app71c, {}), v71c), v71c, {});
-let corrupt71c = 0;
-for (let i = 0; i < 20; i++) {
-    if (app71c.getCell('Sheet1', 2 + i * 2, 1) !== 1000 + i * 2) { corrupt71c++; }
-    if (app71c.getCell('Sheet1', 3 + i * 2, 1) !== '文本' + i) { corrupt71c++; }
-}
-ok(corrupt71c === 0, '混合列按快照逐格还原：数字与文本原值无一被写错（corrupt=' + corrupt71c + '）');
-ok(rev71c.hit === 40 && rev71c.skippedPartial === 0 && v71c.ranges.length === 0,
-    '混合列 40 格全部还原、记录删掉：hit=' + rev71c.hit);
-
 // 71d 不反映射直接重映射：成功列的原值不得被当成"已映射"跳过（漏脱敏）
 const rows71d = [['编号', '', '备注']];
 for (let i = 0; i < 12; i++) { rows71d.push([1000 + i, '', 'n' + i]); }
@@ -2742,7 +2549,7 @@ ok(fail71d.vault.ranges.length === 0,
     '重映射后再反映射：区域记录清空，partial 快照全部消费（不留死记录）');
 
 // 单列半回滚失败：写入落值后抛错、回滚只写回偶数行即被宿主吞掉。
-// 数字列/混合列的原值落在同列假值域里，旧跳过判定最容易把已恢复原值当"已映射"。
+// 数字列的原值落在同列假值域里，旧跳过判定最容易把已恢复原值当"已映射"。
 function singleColumnHalfFailure72(rows2d) {
     const a = new MockWPS();
     a.setTable('Sheet1', 1, 1, rows2d);
@@ -2888,38 +2695,6 @@ for (let i = 0; i < 12; i++) {
 ok(corrupt72bNumber === 0 && rev72bNum.miss === 0,
     '72b 数字列重映射后反映射：12 格精确还原（corrupt=' + corrupt72bNumber + '）');
 
-// 72c 混合数字列（数字/文本交替，数字原值同域）
-const rows72c = [['混合']];
-for (let i = 0; i < 12; i++) {
-    rows72c.push([(i % 2 === 0) ? (1000 + i) : ('文本' + i)]);
-}
-const fail72c = singleColumnHalfFailure72(rows72c);
-ok(!!fail72c.err && fail72c.err.rollback.failedColumns.join(',') === '1' &&
-    !!fail72c.vault.ranges[0].partial && fail72c.vault.ranges[0].partial.values.length === 12,
-    '72c 前置：混合列半回滚失败，partial 快照 12 格');
-fail72c.app.select('Sheet1', 1, 1, rows72c.length, 1);
-const remap72c = Engine.applyMask(Engine.hydrate(Engine.analyze(fail72c.app, {}), fail72c.vault),
-    fail72c.vault, {});
-ok(remap72c.written === 6 && remap72c.skipped === 6,
-    '72c 混合列直接重映射：6 格数字原值重新脱敏、6 格文本假值跳过（written=' +
-    remap72c.written + '、skipped=' + remap72c.skipped + '）');
-let leaked72c = 0;
-for (let i = 0; i < 12; i++) {
-    const got = fail72c.app.getCell('Sheet1', 2 + i, 1);
-    if ((i % 2 === 0) ? (got === 1000 + i) : (got === '文本' + i)) { leaked72c++; }
-}
-ok(leaked72c === 0, '72c 混合列无漏脱敏：' + leaked72c + '/12');
-fail72c.app.select('Sheet1', 1, 1, rows72c.length, 1);
-const rev72c = Engine.revert(Engine.hydrate(Engine.analyze(fail72c.app, {}), fail72c.vault),
-    fail72c.vault, {});
-let corrupt72c = 0;
-for (let i = 0; i < 12; i++) {
-    const want = (i % 2 === 0) ? (1000 + i) : ('文本' + i);
-    if (fail72c.app.getCell('Sheet1', 2 + i, 1) !== want) { corrupt72c++; }
-}
-ok(corrupt72c === 0 && rev72c.miss === 0,
-    '72c 混合列重映射后反映射：12 格精确还原（corrupt=' + corrupt72c + '）');
-
 /* ---------- 73. 表头识别：唯一确定性规则，不做内容猜测 ---------- */
 console.log('\n[73] 表头识别只按「位置 + 值类型」，不做内容猜测');
 function headOf73(rows2d) {
@@ -2965,67 +2740,6 @@ numManual73.select('Sheet1', 1, 1, 2, 2);
 const numManualModel73 = Engine.analyze(numManual73, { hasHeader: true });
 ok(numManualModel73.hasHeader === true && numManualModel73.headerAuto === false,
     '首行含数字时手动勾选表头也生效（自动判定可被覆盖）');
-
-/* ---------- 74. 旧 phone 文档：不再生成 phone 假值，旧桶仍能精确还原 ---------- */
-console.log('\n[74] 旧 phone 文档 revert 精确还原（不改格式、不迁移桶）');
-const oldPhoneFakes = ['13011112222', '13133334444', '13255556666'];
-const oldPhoneOrig = ['13800138000', '13912345678', '13700007777'];
-const oldPhoneApp = new MockWPS();
-oldPhoneApp.setTable('Sheet1', 1, 1, [['手机号'], [oldPhoneFakes[0]], [oldPhoneFakes[1]], [oldPhoneFakes[2]]]);
-oldPhoneApp.select('Sheet1', 1, 1, 4, 1);
-const oldPhoneVault = Engine.loadVault(oldPhoneApp);
-delete oldPhoneVault.v;   // 老文档没有版本字段
-oldPhoneVault.maps['phone'] = {};
-for (let i = 0; i < oldPhoneOrig.length; i++) { oldPhoneVault.maps['phone']['s:' + oldPhoneOrig[i]] = oldPhoneFakes[i]; }
-oldPhoneVault.settings['手机号'] = { mode: 'phone', prefix: '手机号', digits: 3 };
-oldPhoneVault.ranges = [{ s: 'Sheet1', r1: 2, c1: 1, r2: 4, c2: 1, sigs: { '1': 'phone' } }];
-Engine.saveVault(oldPhoneApp, oldPhoneVault);
-const oldPhoneLoaded = Engine.loadVault(oldPhoneApp);
-ok(Object.keys(oldPhoneLoaded.maps['phone'] || {}).length === 3,
-    '旧 phone 桶原样保留，不迁移：' + Object.keys(oldPhoneLoaded.maps).join(','));
-ok(oldPhoneLoaded.ranges[0].sigs['1'] === 'phone', '旧区域记录的签名仍是 phone，不改格式');
-const rev74 = Engine.revert(Engine.analyze(oldPhoneApp, {}), oldPhoneLoaded, {});
-let oldPhoneBack = true;
-for (let i = 0; i < oldPhoneOrig.length; i++) {
-    if (oldPhoneApp.getCell('Sheet1', i + 2, 1) !== oldPhoneOrig[i]) { oldPhoneBack = false; }
-}
-ok(rev74.hit === 3 && oldPhoneBack,
-    '3 个旧手机号假值精确还原（按记录里的旧签名找旧桶，不识别手机号形态）：hit=' + rev74.hit);
-ok(oldPhoneLoaded.ranges.length === 0, '还原后旧区域记录清空');
-
-// 旧文档记下的 phone 配置：继续脱敏时按文本处理，旧桶不动、新假值是文本
-const reuseApp74 = new MockWPS();
-reuseApp74.setTable('Sheet1', 1, 1, [['手机号'], ['13800138000'], ['13912345678']]);
-reuseApp74.select('Sheet1', 1, 1, 3, 1);
-const reuseVault74 = Engine.loadVault(reuseApp74);
-delete reuseVault74.v;
-reuseVault74.maps['phone'] = { 's:13800138000': '13011112222' };
-reuseVault74.settings['手机号'] = { mode: 'phone', prefix: '手机号', digits: 2 };
-Engine.saveVault(reuseApp74, reuseVault74);
-const reuseLoaded74 = Engine.loadVault(reuseApp74);
-const reuseModel74 = Engine.hydrate(Engine.analyze(reuseApp74, {}), reuseLoaded74);
-ok(reuseModel74.columns[0].cfg.mode === 'text',
-    '旧 phone 配置落到文本模式（phone 生成分支已退役）：' + reuseModel74.columns[0].cfg.mode);
-const reuseStats74 = Engine.applyMask(reuseModel74, reuseLoaded74, {});
-ok(reuseStats74.written === 2 && Object.keys(reuseLoaded74.maps['phone']).length === 1,
-    '旧文档可继续脱敏，旧 phone 桶不被改动：written=' + reuseStats74.written);
-
-/* ---------- 75. 旧 mixed 桶里的手机形状假值：按值类型还原 ---------- */
-console.log('\n[75] 旧 mixed 桶的手机形状假值按值类型还原');
-const mixedPhoneApp = new MockWPS();
-mixedPhoneApp.setTable('Sheet1', 1, 1, [['账号'], ['13011112222'], ['账号6']]);
-mixedPhoneApp.select('Sheet1', 1, 1, 3, 1);
-const mixedPhoneVault = Engine.loadVault(mixedPhoneApp);
-delete mixedPhoneVault.v;
-mixedPhoneVault.maps['mixed'] = { 's:13800138000': '13011112222', 's:王小明': '账号6' };
-mixedPhoneVault.ranges = [{ s: 'Sheet1', r1: 2, c1: 1, r2: 3, c2: 1, sigs: { '1': 'mixed' } }];
-Engine.saveVault(mixedPhoneApp, mixedPhoneVault);
-const mixedPhoneLoaded = Engine.loadVault(mixedPhoneApp);
-const rev75 = Engine.revert(Engine.analyze(mixedPhoneApp, {}), mixedPhoneLoaded, {});
-ok(rev75.hit === 2 &&
-    mixedPhoneApp.getCell('Sheet1', 2, 1) === '13800138000' &&
-    mixedPhoneApp.getCell('Sheet1', 3, 1) === '王小明',
-    '旧 mixed 桶的手机形状假值不依赖手机号识别，精确还原：hit=' + rev75.hit);
 
 console.log(fail === 0 ? '\n全部通过 ✓' : '\n失败 ' + fail + ' 项');
 process.exit(fail === 0 ? 0 : 1);

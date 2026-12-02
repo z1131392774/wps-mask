@@ -85,9 +85,8 @@
 
     function modeOptions(cur) {
         // 前缀「映射为」在页头与按钮上已经说过一次，这里只留结果，免得十行重复十遍
-        // 加载项不再有 phone 模式：老文档 settings 里记下的 phone 由引擎 hydrate 按文本处理
         var list = [['number', '数字'], ['text', '文本'],
-            ['mixed', '混合'], ['keep', '不处理']];
+            ['keep', '不处理']];
         var out = '';
         for (var i = 0; i < list.length; i++) {
             out += '<option value="' + list[i][0] + '"' + (list[i][0] === cur ? ' selected' : '') + '>' + list[i][1] + '</option>';
@@ -113,9 +112,6 @@
         if (cfg.mode === 'keep') {
             return '<div class="hint">这一列不处理。</div>';
         }
-        if (cfg.mode === 'mixed') {
-            return '<div class="hint">数字换成数字，文本换成非数字文本。</div>';
-        }
         if (cfg.mode === 'number') {
             var hidden = function (when) { return cfg.dist === when ? '' : ' style="display:none"'; };
             // 小数位单独一行：260px 的窗格里「范围 min ~ max 小数 dec」挤在一行，
@@ -137,18 +133,11 @@
         }
         return '' +
             '<div class="row"><span class="lbl">前缀</span>' +
-            '<input class="grow f-prefix" type="text" value="' + esc(cfg.prefix) + '"></div>' +
-            '<div class="row"><span class="lbl">后缀</span>' +
-            '<input class="num f-digits" type="text" value="' + esc(num(cfg.digits, 4)) + '">' +
-            '<span class="sep">位</span></div>';
+            '<input class="grow f-prefix" type="text" value="' + esc(cfg.prefix) + '"></div>';
     }
 
     function cardHtml(col, i, open) {
-        // 加载项不再有 phone 模式：老文档 settings 里记下的 phone 按文本渲染（引擎 hydrate
-        // 已降级，这里兜底，免得下拉和参数区落成手机号语义）
-        var cfg = col.cfg && col.cfg.mode === 'phone'
-            ? defaultForMode('text', col)
-            : (col.cfg || E.defaultCfg(col.header, col.values));
+        var cfg = col.cfg || E.defaultCfg(col.header, col.values);
         var name = col.header || ('第 ' + colLetter(col.col) + ' 列');
         var samp;
         try { samp = String(E.sample(cfg, col)); } catch (e) { samp = '—'; }
@@ -265,26 +254,14 @@
     /* ---------------- 界面 → 配置 ---------------- */
 
     function defaultForMode(mode, col) {
-        // 加载项不再有 phone 模式：老文档 settings 里的 phone 按文本处理
-        if (mode === 'phone') { mode = 'text'; }
         var auto = E.defaultCfg(col.header, col.values);
-        var digits = E.suffixDigits(col.nonEmptyCount);
         if (mode === 'keep') { return { mode: mode }; }
-        if (mode === 'mixed') {
-            if (auto.mode === 'mixed') { return auto; }
-            return {
-                mode: 'mixed',
-                prefix: col.header || '文本',
-                digits: digits,
-                num: auto.mode === 'number' ? auto : null
-            };
-        }
         if (mode === 'number') {
             if (auto.mode === 'number') { return auto; }
             return { mode: 'number', dist: 'uniform', min: 0, max: 1000, dec: 0, mean: 500, sd: 150, lambda: 500 };
         }
         if (auto.mode === 'text') { return auto; }
-        return { mode: 'text', prefix: col.header || '文本', digits: digits };
+        return { mode: 'text', prefix: col.header || '文本' };
     }
 
     function applyDistVisibility(card, dist) {
@@ -300,14 +277,10 @@
         if (!col) { return null; }
         var modeEl = card.querySelector('.mode');
         var mode = modeEl ? modeEl.value : (col.cfg.mode || 'text');
-        // 加载项不再有 phone 模式：老文档 settings 里的 phone 按文本处理
-        if (mode === 'phone') { mode = 'text'; }
         var cfg;
 
         if (mode === 'keep') {
             cfg = { mode: mode };
-        } else if (mode === 'mixed') {
-            cfg = defaultForMode('mixed', col);
         } else if (mode === 'number') {
             var distEl = card.querySelector('.dist');
             cfg = {
@@ -324,8 +297,7 @@
         } else {
             cfg = {
                 mode: 'text',
-                prefix: (card.querySelector('.f-prefix') || {}).value || '',
-                digits: Math.max(1, Math.min(8, Math.round(num((card.querySelector('.f-digits') || {}).value, 4))))
+                prefix: (card.querySelector('.f-prefix') || {}).value || ''
             };
             if (!cfg.prefix) { cfg.prefix = col.header || '文本'; }
         }
@@ -343,11 +315,14 @@
         el.textContent = s;
     }
 
+    // 只带回用户动过的列。没动过的列必须用 hydrate 的结果：面板刷新时会拿"已映射的假值"
+    // 重新算默认区间，若用它覆盖记忆里的签名，桶对不上，同一个原值会拿到第二个假值。
     function applySavedCfgs(model) {
         if (!state.model) { return; }
         for (var i = 0; i < model.columns.length; i++) {
+            var k = cfgKey(model.sheetName, model.columns[i]);
             var src = state.model.columns[i];
-            if (src && src.cfg && src.header === model.columns[i].header) {
+            if (state.edited[k] && src && src.cfg && src.header === model.columns[i].header) {
                 model.columns[i].cfg = src.cfg;
             }
         }
@@ -406,8 +381,7 @@
     // 引擎只按位置和值类型判表头（选区从第 1 行开始、首行没有数字），不看列名关键词；
     // 首行全文本时，数据表也会被默认当成表头，才需要用这句提示兜底。
     // 有数字这类强证据的列时，首行几乎不可能是数据，提示只会变成每次开面板都刷屏的噪音，
-    // 因此只有全部列都只能按文本处理时才提示。加载项不再有 phone 模式：老文档 settings
-    // 里的 phone 按文本处理，不参与表头/类型识别。
+    // 因此只有全部列都只能按文本处理时才提示。
     // 用户手动切换过 chkHeader（headerTouched）就不再提示，避免对已经核对过的表反复刷屏。
     function headerWarn(model) {
         if (!(model.hasHeader && (model.headerAuto || !state.headerTouched))) { return ''; }
@@ -641,7 +615,7 @@
             '',
             '整数区间刚好容纳所有不同值时，整列执行一次错位换算，保证新值不等于原值。',
             '',
-            '后缀位数按本列待写入的单元格数自动确定，可手动修改。',
+            '文本 = 前缀 + 5 位 base32 后缀；后缀固定，不再按区域大小变。同一个文本值在全文档只生成一次，之后不论出现在哪一列、哪张表、有没有表头，都复用同一个假值。',
             '',
             '勾选「首行是表头」时，第一行不参与脱敏，文本前缀也取自这一行。',
             '',

@@ -4,6 +4,8 @@ Status: implemented
 
 *[中文](2026-11-24-suffix-digits-by-need_zh.md)*
 
+> Superseded by [one text map for the whole document](2026-11-30-global-text-identity.md): the suffix no longer varies by column, and the capacity error is gone.
+
 ## Problem
 
 The text mode shipped with a hard-coded four-digit suffix — 10,000 slots. That number was a leftover default, never tied to the data; but it looked tied to it. A 41-row name column came out as 姓名0037, which reads like a running index and is one digit longer than the column needs.
@@ -51,4 +53,4 @@ The card no longer reports "本列 N 个不同值，M 个非空" — the user po
 
 Section [21] of `engine.test.js` walks the integer boundaries of the rule (0/7/9/10/41/90/100/900/909/910/one hundred million), masks a 41-row name column asserting 姓名 plus two digits and forty-one distinct results, and pins the cells-not-distinct choice with a 41-row column of three repeated names that still gets two digits.
 
-Number mode has since moved in the same direction: the default interval now leaves spare slots and permutes them as a random cycle ([the interval never fills up](2026-11-24-no-rotation-on-full-interval.md)), so the exact `ceil(lo) + need - 1` sizing only survives when someone narrows the interval by hand. Text mode's cell-count rule here is unchanged.
+Number mode later moved in the same direction: its default interval sizes by cell count and leaves spare slots, permuted as a random cycle ([the interval never fills up](2026-11-24-no-rotation-on-full-interval.md)), so the exact `ceil(lo) + need - 1` sizing only survives when someone narrows the interval by hand. Text mode itself has since moved to one fixed suffix for the whole document ([one text map](2026-11-30-global-text-identity.md)), so the rule above is history.

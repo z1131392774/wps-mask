@@ -15,13 +15,13 @@ Two mechanisms were stacked:
 
 Measured on a 「年龄」 column: first batch 20~40 stores 20/40; second batch 20~46 still resolves to 20~40 and throws; with the same data and no remembered settings the interval comes out 20~46 and passes.
 
-A wider same-name column elsewhere in the workbook, or a few appended rows, is enough to trigger it. Text mode has the same shape: a remembered `digits` that is too small throws "N 位后缀只有 X 个可用".
+A wider same-name column elsewhere in the workbook, or a few appended rows, is enough to trigger it. Text mode used to have the same shape, when a remembered `digits` could be too small; the suffix is now a fixed five characters in one document-wide bucket ([one text map](2026-11-30-global-text-identity.md)), so a remembered prefix cannot make it too small.
 
-As for "still counting distinct values": number mode does not invent values, it permutes the column inside the interval — the integers in the interval are the slots, and one-to-one requires distinct originals to occupy distinct slots, so "slots ≥ distinct values" is a hard constraint. The count both sizes the interval and decides feasibility. The earlier "don't count distinct values" decision only covered **text/mixed suffix width**, where the non-empty cell count is already a sufficient upper bound (distinct ≤ cells). In number mode the capacity *is* the interval length, so there is nothing to compute without it.
+As for "still counting distinct values": number mode does not invent values, it permutes the column inside the interval — the integers in the interval are the slots, and one-to-one requires distinct originals to occupy distinct slots, so "slots ≥ distinct values" is a hard constraint. The count both sizes the interval and decides feasibility. The earlier "don't count distinct values" decision only covered **text/mixed suffix width**, which has since been replaced by the fixed width; in number mode the capacity *is* the interval length, so there is nothing to compute without it.
 
 ## Decision
 
-In remembered settings, `mode`/`dist`/`dec`/prefix/digits are the user's choice and are kept as-is; `min`/`max` only describe the batch they came from, so they are **unioned**:
+In remembered settings, `mode`/`dist`/`dec`/prefix are the user's choice and are kept as-is; `min`/`max` only describe the batch they came from, so they are **unioned**:
 
 ```
 cfg.min = min(saved.min, default min of this batch)
@@ -32,13 +32,13 @@ Grow only, never shrink. This batch always fits its own default interval, and th
 
 The interval is part of `sigOf()`, so growing it means a different bucket. `hydrate()` therefore calls `absorbBucket(vault.maps, oldSig, newSig)` right after widening, carrying records over under their original keys, and writes the widened config back to `vault.settings`. Skipping the move would repeat the `lang` removal accident: the same person gets two different fakes in two areas.
 
-The move reuses the existing collision rules (drop a record when the target already has that key, or when its fake is already taken) through the same `absorbBucket()` the bucket-name migration now uses. The old bucket is kept when a recorded range still references its signature, so that area can still revert from the bucket it was written under; a recorded signature with no bucket at all no longer falls back to the global index (that guessed another bucket's original) — `revert()` reports those cells as ambiguous instead. Once no recorded area references a bucket any more, the next `saveVault()` drops it (`pruneUnusedBuckets`), so repeated widenings cannot grow the mapping table without bound.
+The move reuses the existing collision rules (drop a record when the target already has that key, or when its fake is already taken) through `absorbBucket()`. The old bucket is kept when a recorded range still references its signature, so that area can still revert from the bucket it was written under; a recorded signature with no bucket no longer falls back anywhere — `revert()` reports those cells as ambiguous instead. Once no recorded area references a bucket any more, the next `saveVault()` drops it (`pruneUnusedBuckets`), so repeated widenings cannot grow the mapping table without bound.
 
 Widening was at first limited to `dec <= 0`, on the grounds that fractional intervals have no capacity constraint. That was wrong: a fractional interval has (width ÷ step) slots, so 20.1~20.3 holds three of them. A later change unions both kinds and counts slots the same way — see the next note.
 
 Two quieter holes sit in the same layer, both closed:
 
-- **Capacity must count the fakes already handed out.** Once 21 values fill 20~40, no integer slot is left; a new value still looks fine against the data range alone, yet `genNumber` runs out of slots and throws "数值区间不够用". The check now uses occupied slots plus the new distinct values.
+- **Capacity must count the fakes already handed out.** Once 21 values fill 20~40, no integer slot is left; a new value still looks fine against the data range alone, yet `genNumber` runs out of slots and throws "数值区间不够用". The check now uses occupied slots plus the batch's unmapped cells — an upper bound on new distinct values, matching the cell-count sizing of the default interval. Cells already in the bucket are not counted, so re-masking the same area cannot grow the interval.
 - **Digits are the previous batch's shape too.** If last time the amounts were whole numbers, the remembered `dec` is 0; a batch with cents then cannot be mapped as integers at all. The rule: keep integers while slots remain (a few `.0` should not put a decimal point on the whole column), and restore `dec` only when the integer slots run out. `dec` is in the signature as well, so it goes through `absorbBucket()` too.
 
 ## Alternatives considered
@@ -49,11 +49,11 @@ Two quieter holes sit in the same layer, both closed:
 
 **Keep the error and tell people to widen it in the pane.** Rejected: the point of quick mask is not opening the pane, and a purely data-driven quantity should not need manual upkeep.
 
-**Add 10% headroom to the interval, like text suffixes.** Not done here: headroom alone does not stop a hand-narrowed interval from filling exactly. A later change added both spare slots and a random-cycle permutation ([the interval never fills up](2026-11-24-no-rotation-on-full-interval.md)).
+**Add 10% headroom to the interval, like text suffixes did at the time.** Not done here: headroom alone does not stop a hand-narrowed interval from filling exactly. A later change added both spare slots and a random-cycle permutation ([the interval never fills up](2026-11-24-no-rotation-on-full-interval.md)).
 
 ## Consequences
 
-`engine.js` gains `absorbBucket()` (`migrateVault` now reuses it), `widenInterval()` and `copyCfg()`; `mergeCfg()` now takes a precomputed `base` so the default config is not built twice per column. The `capacityHint()` error stays — it is still correct when someone narrows the interval by hand, and the README troubleshooting row now says so.
+`engine.js` gains `absorbBucket()` (the since-removed `migrateVault` reused it), `widenInterval()` and `copyCfg()`; `mergeCfg()` now takes a precomputed `base` so the default config is not built twice per column. The `capacityHint()` error stays — it is still correct when someone narrows the interval by hand, and the README troubleshooting row now says so.
 
 The pane side needed two fixes, both the same disease in another place:
 

@@ -11,7 +11,7 @@ var MaskEngine = (function () {
         (typeof require === 'function' ? require('./aes.js') : null);
 
     var VAULT_SHEET = '脱敏映射表';
-    var VAULT_VERSION = 2;
+    var VAULT_VERSION = 4;
     var CHUNK_SIZE = 20000;
     // 映射表布局：A 列是当前密文，B 列是上一份密文备份（保存时先备份、写完读回校验，
     // 失败时靠它恢复）。第 1 行是标记，密文从第 2 行起按 CHUNK_SIZE 分片。
@@ -20,6 +20,12 @@ var MaskEngine = (function () {
     var BACKUP_COL = 2;
     // 一次性整段置换最多物化这么多槽位；再大就退回逐个生成，避免枚举十亿级区间卡死
     var ASSIGN_MAX_SPAN = 1000000;
+
+    // 文本假值的后缀：固定 5 位 Crockford base32（去掉 I/L/O/U，大小写不敏感）。
+    // 32^5 = 33,554,432，是 Excel/WPS 单列行数上限 1,048,576 的 32 倍，
+    // 固定长度后不再需要按区域大小算位数。
+    var TEXT_SUFFIX_LEN = 5;
+    var TEXT_SUFFIX_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
     var XL_UP = -4162;
     var XL_TO_LEFT = -4159;
@@ -53,12 +59,6 @@ var MaskEngine = (function () {
         if (dec <= 0) { return Math.round(x); }
         var p = Math.pow(10, dec);
         return Math.round(x * p) / p;
-    }
-
-    function padNum(n, len) {
-        var s = String(n);
-        while (s.length < len) { s = '0' + s; }
-        return s;
     }
 
     function isBlank(v) {
@@ -120,17 +120,17 @@ var MaskEngine = (function () {
 
     /* ==================== 字段识别 ==================== */
 
-    // 只看值的 JS 类型：数字换数字，文本换文本。
+    // 只看值的 JS 类型：全是数字才算数字列，其余（含数字+文本混排）都按文本处理。
     // 纯数字字符串仍算文本，避免写回时被 WPS 当数字转掉前导零。
+    // 列里混有文本时不能按数字映射：那会把文本原值强转成数字，写回时类型和值都可能变。
     function guessMode(samples) {
-        var hasNumber = false, hasText = false;
+        var hasNumber = false;
         for (var i = 0; i < samples.length; i++) {
             var v = samples[i];
             if (isBlank(v)) { continue; }
-            if (typeof v === 'number' && !isNaN(v)) { hasNumber = true; }
-            else { hasText = true; }
+            if (!(typeof v === 'number' && !isNaN(v))) { return 'text'; }
+            hasNumber = true;
         }
-        if (hasNumber && hasText) { return 'mixed'; }
         return hasNumber ? 'number' : 'text';
     }
 
@@ -177,40 +177,8 @@ var MaskEngine = (function () {
         return head ? (letter + ' 列（' + head + '）') : (letter + ' 列');
     }
 
-    function distinctCountOf(values) {
-        var seen = {}, n = 0;
-        for (var i = 0; i < values.length; i++) {
-            if (isBlank(values[i])) { continue; }
-            var k = keyOf(values[i]);
-            if (!seen[k]) { seen[k] = true; n++; }
-        }
-        return n;
-    }
-
-    function areaCountOf(values) {
-        var n = 0;
-        for (var i = 0; i < values.length; i++) {
-            if (!isBlank(values[i])) { n++; }
-        }
-        return n;
-    }
-
-    // 后缀位数：能容纳本列待写入单元格数即可，只留 1.1 倍余量。
-    // 按"非空单元格数"计算，不统计不同值：一对一映射所需的唯一结果数最多等于单元格数，
-    // 用它作上界一定足够，而统计 distinct 需要额外去重，一万行就要建一个一万键的表。
-    // 空间刚好等于个数时，最后两条记录只剩互换的一格，随机重试会退化为确定性枚举；
-    // 写死 4 位（1 万个槽位）又会让「姓名37」变成「姓名0037」，看起来像按行号编号。
-    // 10% 的余量足够让重试避开原值，也不会多占一位。
-    function suffixDigits(need) {
-        var n = Math.max(1, Math.ceil((Number(need) || 0) * 1.1));
-        for (var d = 1; d <= 8; d++) {
-            if (Math.pow(10, d) >= n) { return d; }
-        }
-        return 8;
-    }
-
-    // 文本前缀必须含非数字字符：列名为空或是纯数字时，"前缀+数字"会变成纯数字串，
-    // 写进常规格式单元格又会被宿主转成数字，前导零同样保不住。
+    // 文本前缀必须含非数字字符：列名为空或是纯数字时，"前缀+后缀"仍要是文本，
+    // 否则写进常规格式单元格会被宿主转成数字，前导零同样保不住。
     function textPrefix(header) {
         var p = header == null ? '' : String(header).trim();
         if (!p) { return '文本'; }
@@ -228,7 +196,7 @@ var MaskEngine = (function () {
     }
 
     // 数值配置只看真正的数字值；纯数字字符串按文本处理，不再生成数字形状的假值。
-    // 区间要留出空槽：不同值个数接近槽位数时，逐个随机取会撞自己的原值，10% 余量、至少多一格。
+    // 默认区间按格子数扩容、至少 1024 槽，与不同值个数无关；不同值只在容量校验和整列置换时用到。
     function numberCfgOf(values) {
         var nums = numbersOf(values);
         var st = numericStats(nums);
@@ -236,11 +204,13 @@ var MaskEngine = (function () {
         var span = st.max - st.min;
         var lo = st.min, hi = st.max;
         if (span === 0) { lo = st.min; hi = st.min === 0 ? 100 : st.min * 2; }
-        var needN = distinctCountOf(nums);
-        var wantN = Math.max(needN + 1, Math.ceil(needN * 1.1));
+        // 默认容量按格子数扩容，至少 1024 槽：Java 容器式 1.5 倍，空槽总有富余。
+        // 不再统计不同值：格子数是不同值的上界，按它定容量永不会缺槽。
+        var cellN = nums.length;
+        var targetN = Math.max(1024, cellN + Math.floor(cellN / 2));
         var stepN = st.dec > 0 ? Math.pow(10, -st.dec) : 1;
-        if (slotsOf(lo, hi, stepN) < wantN) {
-            hi = st.dec > 0 ? roundTo(lo + (wantN - 1) * stepN, st.dec) : Math.ceil(lo) + wantN - 1;
+        if (slotsOf(lo, hi, stepN) < targetN) {
+            hi = st.dec > 0 ? roundTo(lo + (targetN - 1) * stepN, st.dec) : Math.ceil(lo) + targetN - 1;
         }
         return {
             mode: 'number',
@@ -254,84 +224,28 @@ var MaskEngine = (function () {
         };
     }
 
-    // used 里同时有 keyOf 形态（"n:38"）与 looseOf 形态（"38"）的键：旧 mixed 桶的
-    // digit-string 假值在真机常规格式里已被强转成 number，只有 loose 形态能认出它占着 38。
-    // 返回区间 [lo, hi] 内被占用的槽位索引（相对 lo、按 step 对齐），升序。
-    function usedNumberSlotIndexes(used, lo, step) {
-        var seen = {}, out = [];
-        for (var k in used) {
-            if (!hasOwn(used, k)) { continue; }
-            var s = k;
-            if (k.charAt(0) === 'n' && k.charAt(1) === ':') { s = k.substring(2); }
-            else if (!/^-?\d+(\.\d+)?$/.test(k)) { continue; }
-            var v = Number(s);
-            if (!isFinite(v)) { continue; }
-            var idx = Math.round((v - lo) / step);
-            if (Math.abs(lo + idx * step - v) > step / 2) { continue; }
-            if (!seen[idx]) { seen[idx] = true; out.push(idx); }
-        }
-        out.sort(function (a, b) { return a - b; });
-        return out;
-    }
-
-    // 混合列的数字子区间只按本批数据算，桶里已经发出去的 number 假值仍占着槽位；
-    // 分批脱敏时新数字会撞满旧槽位，逐个生成必然抛「区间不够用」。
-    // 这里把上界撑到「区间内空槽 >= 本批不同数字数（含 10% 余量）」为止。
-    // 只对 number 区间有效；只升不降，每轮至少补一个槽位，不会死循环。
-    function fitNumberCfgToUsed(cfg, used, needN) {
-        if (!cfg || !(needN > 0)) { return; }
-        var dec = Math.max(0, Number(cfg.dec) || 0);
-        var step = dec > 0 ? Math.pow(10, -dec) : 1;
-        var lo = Number(cfg.min), hi = Number(cfg.max);
-        if (!isFinite(lo) || !isFinite(hi) || !(step > 0)) { return; }
-        var wantN = Math.max(needN + 1, Math.ceil(needN * 1.1));
-        var hiIdx = Math.round((hi - lo) / step);
-        if (hiIdx < 0) { hiIdx = 0; }
-        var occ = usedNumberSlotIndexes(used, lo, step);
-        var p = 0, occupied = 0;
-        while (p < occ.length && occ[p] < 0) { p++; }
-        while (p < occ.length && occ[p] <= hiIdx) { p++; occupied++; }
-        var need = wantN - (hiIdx + 1 - occupied);
-        while (need > 0) {
-            hiIdx++;
-            if (p < occ.length && occ[p] === hiIdx) { p++; continue; }
-            need--;
-        }
-        cfg.max = roundTo(lo + hiIdx * step, dec);
-    }
-
     function defaultCfg(header, values) {
         var mode = guessMode(values);
         var h = textPrefix(header);
-        if (mode === 'mixed') {
-            return {
-                mode: 'mixed',
-                prefix: h,
-                digits: suffixDigits(areaCountOf(values)),
-                num: numberCfgOf(values)
-            };
-        }
         if (mode === 'number') {
             return numberCfgOf(values);
         }
         return {
             mode: 'text',
-            prefix: h,
-            digits: suffixDigits(areaCountOf(values))
+            prefix: h
         };
     }
 
-    // 同一份映射空间的标识：配置一变，等于换了一套映射
+    // 同一份映射空间的标识：配置一变，等于换了一套映射。
+    // 文本只有一份全局映射空间：同一个值不论出现在哪一列、哪张表、有没有表头，
+    // 都必须复用同一条记录；前缀只是第一次生成时的外观，不参与身份。
     function sigOf(cfg) {
         if (!cfg) { return 'none'; }
-        if (cfg.mode === 'mixed') { return 'mixed'; }
         if (cfg.mode === 'number') {
             return 'num|' + cfg.dist + '|' + cfg.min + '|' + cfg.max + '|' + cfg.dec +
                 '|' + cfg.mean + '|' + cfg.sd + '|' + cfg.lambda;
         }
-        if (cfg.mode === 'text') {
-            return 'text|' + cfg.prefix + '|' + cfg.digits;
-        }
+        if (cfg.mode === 'text') { return 'text'; }
         return 'keep';
     }
 
@@ -364,9 +278,7 @@ var MaskEngine = (function () {
             if (dec <= 0 && out < lo) { out = lo; }
             if (dec <= 0 && out > hi) { out = hi; }
             if (out === orig) { continue; }
-            // 占位同时看 typed（"n:38"）与 loose（"38"）：旧 mixed 桶里的 digit-string 假值
-            // "38" 在真机常规格式里已被宿主强转成 number，只有 loose 形态能认出它占着 38。
-            if (used['n:' + out] || used[String(out)]) { continue; }
+            if (used['n:' + out]) { continue; }
             return out;
         }
         // 随机生成反复碰撞时，退化为在区间内按随机起点顺序查找空位（保证唯一、可反映射）
@@ -377,7 +289,7 @@ var MaskEngine = (function () {
         for (var n = 0; n < cap; n++) {
             var idx = (startAt + n) % cap;
             var cand = roundTo(lo + idx * step, dec);
-            if (cand !== orig && !used['n:' + cand] && !used[String(cand)]) { return cand; }
+            if (cand !== orig && !used['n:' + cand]) { return cand; }
         }
         throw new Error('数值区间不够用，请扩大取值范围');
     }
@@ -446,38 +358,27 @@ var MaskEngine = (function () {
         return a;
     }
 
+    function textSuffix() {
+        var out = '';
+        for (var i = 0; i < TEXT_SUFFIX_LEN; i++) {
+            out += TEXT_SUFFIX_ALPHABET.charAt(rndInt(0, TEXT_SUFFIX_ALPHABET.length - 1));
+        }
+        return out;
+    }
+
+    // 文本假值 = 前缀 + 固定 5 位 base32。前缀由第一次生成这个值的列决定；
+    // 之后同一个值只会复用桶里的记录，所以跨列、跨表、跨选区都是同一个假值。
     function genText(cfg, orig, used) {
         var prefix = cfg.prefix == null ? '' : String(cfg.prefix);
-        var digits = Math.max(1, Math.min(8, Number(cfg.digits) || 4));
-        var span = Math.pow(10, digits);
-        for (var i = 0; i < 300; i++) {
-            var s = prefix + padNum(rndInt(0, span - 1), digits);
+        for (var i = 0; i < 500; i++) {
+            var s = prefix + textSuffix();
             // 前缀为空或纯数字时，补一个字母，保证假值不是纯数字串
             if (/^\d+$/.test(s)) { s = 'T' + s; }
             if (s === orig || used[keyOf(s)]) { continue; }
             return s;
         }
-        for (var n = 0; n < span; n++) {
-            var cand = prefix + padNum(n, digits);
-            if (/^\d+$/.test(cand)) { cand = 'T' + cand; }
-            if (cand !== orig && !used[keyOf(cand)]) { return cand; }
-        }
-        throw new Error('后缀位数不够用，请加大后缀位数');
-    }
-
-    // 混合列按值类型分派：数字换数字，文本换非数字文本。
-    function genMixed(textCfg, orig, used) {
-        if (typeof orig === 'number' && !isNaN(orig)) {
-            var numCfg = textCfg.num;
-            if (!numCfg) {
-                numCfg = {
-                    mode: 'number', dist: 'uniform', min: 0, max: 100, dec: 0,
-                    mean: 50, sd: 15, lambda: 50
-                };
-            }
-            return genNumber(numCfg, orig, used);
-        }
-        return genText(textCfg, String(orig), used);
+        throw new Error('文本后缀空间已用尽（' + TEXT_SUFFIX_LEN + ' 位 base32，共 ' +
+            Math.pow(32, TEXT_SUFFIX_LEN) + ' 个组合）');
     }
 
     /* ==================== 映射表（加密存储） ==================== */
@@ -570,8 +471,8 @@ var MaskEngine = (function () {
         }
     }
 
-    // 解密 + 解析 + 迁移。失败时带回 reason，调用方据此给出明确错误：
-    // empty（没有密文）/ decrypt（密钥不对或被改动）/ json（内容不是 JSON）/ shape（缺 maps）。
+    // 解密 + 解析。失败时带回 reason，调用方据此给出明确错误：
+    // empty（没有密文）/ decrypt（密钥不对或被改动）/ json（内容不是 JSON）/ shape（缺结构）/ version（版本不符）。
     function tryParseVault(cipher) {
         if (!cipher) { return { ok: false, reason: 'empty' }; }
         var text;
@@ -589,19 +490,27 @@ var MaskEngine = (function () {
         if (!obj || typeof obj !== 'object' || !obj.maps || typeof obj.maps !== 'object' || isArr(obj.maps)) {
             return { ok: false, reason: 'shape' };
         }
-        obj.settings = obj.settings || {};
-        if (!isArr(obj.ranges)) { obj.ranges = []; }
-        // 标记边框的记录是后加的字段：旧映射表没有它，按"没画过边框"处理
-        if (!isArr(obj.marks)) { obj.marks = []; }
-        return { ok: true, vault: migrateVault(obj) };
+        // 记录格式只认当前版本：旧版本不迁移、不读取，明确报错。
+        if (obj.v !== VAULT_VERSION) {
+            return { ok: false, reason: 'version', version: obj.v };
+        }
+        if (!obj.settings || typeof obj.settings !== 'object' || isArr(obj.settings) ||
+            !isArr(obj.ranges) || !isArr(obj.marks)) {
+            return { ok: false, reason: 'shape' };
+        }
+        return { ok: true, vault: obj };
     }
 
-    function vaultParseError(reason, error) {
+    function vaultParseError(reason, error, version) {
         if (reason === 'decrypt') {
             return new Error('脱敏记录解密失败（可能被改动过，或密钥已更换）：' + error.message);
         }
         if (reason === 'json') { return new Error('脱敏记录内容损坏，无法解析'); }
-        if (reason === 'shape') { return new Error('脱敏记录内容损坏：缺少 maps 结构'); }
+        if (reason === 'shape') { return new Error('脱敏记录内容损坏：缺少 maps/settings/ranges/marks 结构'); }
+        if (reason === 'version') {
+            return new Error('脱敏记录来自旧版本（v' + (version == null ? '无' : version) +
+                '），本加载项不再支持；请用写入它的旧版本还原并清除记录后再使用。');
+        }
         return new Error('脱敏记录为空');
     }
 
@@ -669,12 +578,12 @@ var MaskEngine = (function () {
         if (!cipherA) {
             throw new Error('脱敏记录为空，为保护数据不返回空记录（如果这是新建的脱敏记录，请先用「清除脱敏记录」清理）');
         }
-        throw vaultParseError(a.reason, a.error);
+        throw vaultParseError(a.reason, a.error, a.version);
     }
 
     // 把一个桶的记录搬到另一个桶名下，然后删掉来源桶。
     // 目标桶已有同名键、或这个假值已被占用，就不搬：宁可丢一条记录，也不能让两个原值指向同一个假值。
-    // 丢掉的记录不影响反映射——反查走的是全局索引，旧假值仍在别的桶里找得到原值。
+    // 来源桶仍被区域记录引用时保留（keepFrom），丢掉的记录仍能按签名还原；不再被引用时整桶删除。
     function absorbBucket(maps, fromSig, toSig, keepFrom) {
         if (fromSig === toSig || !maps[fromSig]) { return { moved: 0, dropped: 0 }; }
         if (!maps[toSig]) { maps[toSig] = {}; }
@@ -701,36 +610,6 @@ var MaskEngine = (function () {
         // 的固定记录，留着只占几十个键，旧区域还原完自然不再被引用。
         if (!keepFrom) { delete maps[fromSig]; }
         return { moved: moved, dropped: dropped, kept: !!keepFrom };
-    }
-
-    // 文本桶的签名曾是 text|zh|前缀|位数，"语言"下拉删掉后变成 text|前缀|位数。
-    // 只改写桶名，桶里的记录、表格里的假值一个都不动：不迁移就等于把旧记录孤立，
-    // 同一批人在新区域会再拿一个假值，新旧两个桶位宽相同还会撞值，反映射随之指错人。
-    function migrateVault(obj) {
-        if (!obj) { return obj; }
-        // 已经是当前格式：桶名一个都不改。text|id|4 这种新签名中间段也是两个字母，
-        // 和旧格式 text|zh|... 长得一样，只能靠版本字段区分，否则会把新桶错误改名。
-        if (obj.v != null && Number(obj.v) >= VAULT_VERSION) { return obj; }
-        var moved = 0, dropped = 0;
-        var sigs = [];
-        for (var s0 in obj.maps) {
-            if (Object.prototype.hasOwnProperty.call(obj.maps, s0)) { sigs.push(s0); }
-        }
-        for (var i = 0; i < sigs.length; i++) {
-            var sig = sigs[i];
-            if (!obj.maps[sig] || sig.indexOf('text|') !== 0) { continue; }
-            var bar = sig.indexOf('|', 5);
-            if (bar < 0) { continue; }
-            var seg = sig.substring(5, bar);
-            // 只认旧格式中间那段两位语言码：新签名这里放的是前缀，通常不是两个小写字母
-            if (!/^[a-z]{2}$/.test(seg)) { continue; }
-            var r = absorbBucket(obj.maps, sig, 'text|' + sig.substring(bar + 1));
-            moved += r.moved;
-            dropped += r.dropped;
-        }
-        obj.v = VAULT_VERSION;
-        obj.migrated = moved || dropped ? { moved: moved, dropped: dropped } : undefined;
-        return obj;
     }
 
     function ensureVaultMarker(ws) {
@@ -987,46 +866,24 @@ var MaskEngine = (function () {
     /* ==================== 反向索引 ==================== */
 
     function buildIndex(vault) {
-        // global 记录"某个假值在全部桶里唯一对应哪个原值"；同一个假值被不同原值占用时
-        // 记进 typedConflict/looseConflict —— 跨桶反查有歧义，revert 宁可不动也不能猜错人。
-        var bySig = {}, global = { typed: {}, loose: {}, typedConflict: {}, looseConflict: {} };
+        // 反查只在区域记录指向的签名桶里进行。global 只记"这个值是本加载项发过的假值"，
+        // 供跳过判定使用；它不参与反映射，避免跨桶猜原值。
+        var bySig = {}, global = {};
         for (var sig in vault.maps) {
             if (!Object.prototype.hasOwnProperty.call(vault.maps, sig)) { continue; }
             var bucket = vault.maps[sig];
-            var entry = { typed: {}, loose: {} };
+            var entry = { typed: {} };
             for (var k in bucket) {
                 if (!Object.prototype.hasOwnProperty.call(bucket, k)) { continue; }
                 var mv = bucket[k];
                 if (mv == null) { continue; }
                 var mk = keyOf(mv);
                 if (!hasOwn(entry.typed, mk)) { entry.typed[mk] = k; }
-                var lk = looseOf(mv);
-                if (!hasOwn(entry.loose, lk)) { entry.loose[lk] = k; }
-                if (!hasOwn(global.typed, mk)) { global.typed[mk] = k; }
-                else if (global.typed[mk] !== k) { global.typedConflict[mk] = true; }
-                if (!hasOwn(global.loose, lk)) { global.loose[lk] = k; }
-                else if (global.loose[lk] !== k) { global.looseConflict[lk] = true; }
+                global[mk] = true;
             }
             bySig[sig] = entry;
         }
         return { bySig: bySig, global: global };
-    }
-
-    // 全局反查：只在该假值唯一对应一个原值时返回；跨桶冲突返回 ambiguous。
-    // 旧实现"先到先得"会安静地把 A 列的假值还原成 B 列的原值。
-    function uniqueGlobalKey(idx, value) {
-        var g = idx.global;
-        var mk = keyOf(value);
-        if (hasOwn(g.typed, mk)) {
-            if (g.typedConflict[mk]) { return { key: null, ambiguous: true }; }
-            return { key: g.typed[mk], ambiguous: false };
-        }
-        var lk = looseOf(value);
-        if (hasOwn(g.loose, lk)) {
-            if (g.looseConflict[lk]) { return { key: null, ambiguous: true }; }
-            return { key: g.loose[lk], ambiguous: false };
-        }
-        return { key: null, ambiguous: false };
     }
 
     /* ==================== 选区分析 ==================== */
@@ -1208,12 +1065,9 @@ var MaskEngine = (function () {
         var out = copyCfg(base);
         for (var k in saved) { if (Object.prototype.hasOwnProperty.call(saved, k)) { out[k] = saved[k]; } }
         out.mode = saved.mode || base.mode;
-        // phone 模式已退役：旧文档记下的 phone 配置按文本类型处理。旧文档里的旧假值
-        // 仍由区域记录里的旧签名（'phone' 桶）还原，不迁移桶、不改 vault 格式。
-        if (out.mode === 'phone') { out.mode = 'text'; }
-        // 混合列的数字子区间按本批数据重算：上次的区间只够上次那批数字，
-        // 补行后新数字会撞满旧区间。文本前缀/位数是用户设置，照旧保留。
-        if (out.mode === 'mixed') { out.num = base.num; }
+        if (out.mode !== 'number' && out.mode !== 'text' && out.mode !== 'keep') {
+            throw new Error('脱敏设置不可识别：' + out.mode);
+        }
         return out;
     }
 
@@ -1228,18 +1082,17 @@ var MaskEngine = (function () {
         cfg.min = Math.min(lo, Number(base.min));
         cfg.max = Math.max(hi, Number(base.max));
 
-        // 光看数据范围还不够：已经发出去的假值占着槽位，新值只能进剩下的。
-        // 上一批正好把区间用满时，再多一个不同值也没有空位。
+        // 光看数据范围还不够：已经发出去的假值占着槽位，新批次只能进剩下的。
+        // 需要多少槽按"还没进桶的格子数"算——格子数一定不少于新增不同值，是安全上界，
+        // 与默认容量按格子数的口径一致，不必再建一遍不同值集合。
+        // 已进桶的格子不再计入，否则重复映射同一区域会把区间越撑越大。
         var bucket = (vault && vault.maps && vault.maps[beforeSig]) || {};
         var occupied = 0;
         for (var k in bucket) { if (Object.prototype.hasOwnProperty.call(bucket, k)) { occupied++; } }
-        var pending = 0, seen = {};
+        var pending = 0;
         for (var i = 0; i < col.values.length; i++) {
             var v = col.values[i];
-            if (isBlank(v)) { continue; }
-            var vk = keyOf(v);
-            if (seen[vk] || Object.prototype.hasOwnProperty.call(bucket, vk)) { continue; }
-            seen[vk] = true;
+            if (isBlank(v) || Object.prototype.hasOwnProperty.call(bucket, keyOf(v))) { continue; }
             pending++;
         }
         var required = occupied + pending;
@@ -1276,23 +1129,15 @@ var MaskEngine = (function () {
 
     /* ==================== 映射 / 反映射 ==================== */
 
-    function capacityHint(col, cfg, need) {
+    function numberCapacityHint(col, cfg, need) {
+        if (cfg.mode !== 'number' || cfg.dist !== 'uniform') { return; }
         var label = colLabel(col);
-        if (cfg.mode === 'number' && cfg.dist === 'uniform') {
-            var dec = Math.max(0, Number(cfg.dec) || 0);
-            var step = dec > 0 ? Math.pow(10, -dec) : 1;
-            var cap = slotsOf(cfg.min, cfg.max, step);
-            if (need > cap) {
-                throw new Error(label + '的区间只有 ' + cap + (dec > 0 ? ' 个可用值' : ' 个整数') +
-                    '，装不下 ' + need + ' 个不同值，请放宽区间或设为「不处理」。');
-            }
-        }
-        if (cfg.mode === 'text') {
-            var span = Math.pow(10, Math.max(1, Math.min(8, cfg.digits || 4)));
-            if (need > span) {
-                throw new Error(label + '的 ' + cfg.digits + ' 位后缀只有 ' + span +
-                    ' 个可用，装不下 ' + need + ' 个不同值，请加大后缀位数。');
-            }
+        var dec = Math.max(0, Number(cfg.dec) || 0);
+        var step = dec > 0 ? Math.pow(10, -dec) : 1;
+        var cap = slotsOf(cfg.min, cfg.max, step);
+        if (need > cap) {
+            throw new Error(label + '的区间只有 ' + cap + (dec > 0 ? ' 个可用值' : ' 个整数') +
+                '，装不下 ' + need + ' 个不同值，请放宽区间或设为「不处理」。');
         }
     }
 
@@ -1451,7 +1296,7 @@ var MaskEngine = (function () {
 
     // 保存前回收"不再被任何区域记录引用"的签名桶：搬桶时为了可还原性保留的旧桶，
     // 等引用它的区域都还原完就没用了，留着只会让隐藏表随放宽次数越滚越大。
-    // 旧格式区域没有 sigs，无法判断它引用哪个桶，整份不动（宁可体积大，也不丢映射）。
+    // 区域记录若没有 sigs（记录损坏），无法判断它引用哪个桶，整份不动（宁可体积大，也不丢映射）。
     function pruneUnusedBuckets(vault) {
         if (!vault || !vault.maps) { return 0; }
         var ranges = vault.ranges || [];
@@ -1984,17 +1829,24 @@ var MaskEngine = (function () {
         return out;
     }
 
-    // 判断该值是否为"某个原值的映射结果"（先查本列签名，再退到全局表）
+    // 判断该值是否为已发出的假值（先查本列签名，再看全局集合）
     function lookupMapped(idx, sig, value) {
-        var mk = keyOf(value), lk = looseOf(value);
+        var mk = keyOf(value);
         var pref = idx.bySig[sig];
-        if (pref) {
-            if (hasOwn(pref.typed, mk)) { return true; }
-            if (hasOwn(pref.loose, lk)) { return true; }
+        if (pref && hasOwn(pref.typed, mk)) { return true; }
+        return hasOwn(idx.global, mk);
+    }
+
+    function bucketUsed(bucket) {
+        var used = {};
+        if (!bucket) { return used; }
+        for (var k in bucket) {
+            if (!Object.prototype.hasOwnProperty.call(bucket, k)) { continue; }
+            var mv = bucket[k];
+            if (mv == null) { continue; }
+            used[keyOf(mv)] = true;
         }
-        if (hasOwn(idx.global.typed, mk)) { return true; }
-        if (hasOwn(idx.global.loose, lk)) { return true; }
-        return false;
+        return used;
     }
 
     // 第一阶段：建映射、登记区域、画标记边框，一次成功后调用方只需保存一次映射表。
@@ -2030,7 +1882,6 @@ var MaskEngine = (function () {
             var sig = sigOf(cfg);
             var skipFlags = [];
             var distinctNeed = {};
-            var numericNeed = {};
             var needCount = 0;
             var colSkipped = 0;
 
@@ -2061,10 +1912,6 @@ var MaskEngine = (function () {
                 } else if (!isBlank(v0)) {
                     var kk = keyOf(v0);
                     if (!distinctNeed[kk]) { distinctNeed[kk] = true; needCount++; }
-                    // 混合列要单独数数字：keyOf 把 Date 也写成 n:，这里以原值类型为准
-                    if (cfg.mode === 'mixed' && typeof v0 === 'number' && !isNaN(v0) && !numericNeed[kk]) {
-                        numericNeed[kk] = true;
-                    }
                 }
             }
 
@@ -2075,22 +1922,17 @@ var MaskEngine = (function () {
                 continue;
             }
 
-            capacityHint(col, cfg, needCount);
+            numberCapacityHint(col, cfg, needCount);
 
-            if (!vault.maps[sig]) { vault.maps[sig] = {}; }
-            var bucket = vault.maps[sig];
-            var used = {};
-            // 旧 mixed 桶的 digit-string 假值（"58"）在真机常规格式里已被宿主强转成 number；
-            // 只登记 keyOf 形态会把它当成新槽位。loose 形态一并登记，生成新假值时两种索引都避开。
-            // 旧桶没有版本字段也没有迁移：靠这里让新旧桶安全共存（新桶不会再写出这种假值）。
-            for (var uk in bucket) {
-                if (Object.prototype.hasOwnProperty.call(bucket, uk)) {
-                    var mv = bucket[uk];
-                    if (mv != null) {
-                        used[keyOf(mv)] = true;
-                        used[looseOf(mv)] = true;
-                    }
-                }
+            var bucket, used;
+            if (cfg.mode === 'text') {
+                if (!vault.maps['text']) { vault.maps['text'] = {}; }
+                bucket = vault.maps['text'];
+                used = bucketUsed(bucket);
+            } else {
+                if (!vault.maps[sig]) { vault.maps[sig] = {}; }
+                bucket = vault.maps[sig];
+                used = bucketUsed(bucket);
             }
 
             var newVals = [];
@@ -2098,25 +1940,6 @@ var MaskEngine = (function () {
             // 已映射跳过/空白的行不属于本批，不能混进失败列的还原计划。
             var newWritten = [];
             var wrote = 0;
-            // 混合列的"中文/其他文本"分支沿用文本模式的前缀与位数
-            var textCfg = {
-                mode: 'text',
-                prefix: cfg.prefix || textPrefix(col.header),
-                digits: cfg.digits || 4,
-                num: cfg.num || null
-            };
-            // 混合列的数字子区间只按本批数据算：桶里已经发出去的 number 假值仍占着槽位，
-            // 分批脱敏时新数字会撞满旧槽位。按「剩余空槽」把上界撑开（只对 number 区间生效）。
-            if (cfg.mode === 'mixed' && textCfg.num) {
-                var needNum = 0;
-                for (var nn in numericNeed) {
-                    if (Object.prototype.hasOwnProperty.call(numericNeed, nn) &&
-                        !Object.prototype.hasOwnProperty.call(bucket, nn)) {
-                        needNum++;
-                    }
-                }
-                if (needNum) { fitNumberCfgToUsed(textCfg.num, used, needNum); }
-            }
             // 区间刚好装下这批不同值时，先整列算好错位置换，避免逐个随机取走进死胡同
             var batch = null;
             if (cfg.mode === 'number' && (cfg.dist || 'uniform') === 'uniform' && (!cfg.dec || cfg.dec <= 0)) {
@@ -2138,9 +1961,7 @@ var MaskEngine = (function () {
                     mapped = bucket[k];
                 } else {
                     try {
-                        if (cfg.mode === 'mixed') {
-                            mapped = genMixed(textCfg, v, used);
-                        } else if (cfg.mode === 'number') {
+                        if (cfg.mode === 'number') {
                             if (batch && Object.prototype.hasOwnProperty.call(batch, k)) {
                                 mapped = batch[k];
                             } else {
@@ -2207,10 +2028,10 @@ var MaskEngine = (function () {
     }
 
     // 回滚失败列的区域记录：附上逐行"计划假值"和对应原值的桶键快照。
-    // 失败列里已回滚成功的格子和仍是假值的格子用同一个值反查无法区分（数字/混合列的原值
+    // 失败列里已回滚成功的格子和仍是假值的格子用同一个值反查无法区分（数字列的原值
     // 可能恰好等于同列别的行的假值），所以 revert 对这类记录只做逐格核对：
     // 当前格与"该行计划假值"一致才写回该行原值，绝不按桶做值反查。
-    // 快照是纯 JSON 数据（数组 + 字符串键），随映射表落盘，VAULT_VERSION 不变，旧文档不受影响。
+    // 快照是纯 JSON 数据（数组 + 字符串键），随映射表落盘，不额外改格式。
     function partialRecordOf(sheetName, planCol) {
         var col = planCol.col;
         var vals = planCol.values;
@@ -2300,7 +2121,7 @@ var MaskEngine = (function () {
                 marksReset = isArr(plan.baseMarks);
             } else {
                 // 有列回滚失败时，成功回滚的列已经是原值，绝不能再算作"已映射"：它们的区域记录
-                // 一律回到 baseRanges，否则用户按指路执行「反映射」时，数字/混合列的原值会被
+                // 一律回到 baseRanges，否则用户按指路执行「反映射」时，数字列的原值会被
                 // 当成同列别的行的假值反查，静默改写成别人的原值。只保留失败列的区域记录，
                 // 并附逐行计划假值快照；边框记录整体保留，紫边提示受损区域。
                 var partialRanges = [];
@@ -2525,7 +2346,7 @@ var MaskEngine = (function () {
 
     // 还原：只处理 vault.ranges 登记过的矩形。每个单元格用"登记该矩形时记下的签名"找桶，
     // 不依赖当前选区重新猜配置（hasHeader=false、只选数据行时猜出来的配置往往是错的）。
-    // 只有记录里没有签名（旧格式）时才退到全局索引，且只在该假值全局唯一时使用。
+    // 记录里没有签名、或签名桶已不存在时，绝不跨桶猜原值，计入歧义。
     // 回滚失败列留下的 partial 记录例外：逐格与"该行计划假值"核对，绝不按桶反查。
     function revert(model, vault, opts) {
         opts = opts || {};
@@ -2607,31 +2428,12 @@ var MaskEngine = (function () {
                 var orig = null, found = false;
                 if (sig != null && idx.bySig[sig]) {
                     var pref = idx.bySig[sig];
-                    var pmk = keyOf(v), plk = looseOf(v);
+                    var pmk = keyOf(v);
                     if (hasOwn(pref.typed, pmk)) { orig = pref.typed[pmk]; found = true; }
-                    else if (hasOwn(pref.loose, plk)) { orig = pref.loose[plk]; found = true; }
                 }
-                if (!found) {
-                    if (sig == null) {
-                        // 旧格式区域没有签名，只能靠全局索引：仅在唯一映射时使用，冲突计入 ambiguous。
-                        // 旧文档迁移时若搬桶撞值丢过记录，唯一映射也可能缺了真正的原值，
-                        // 这时全局兜底不再可信：宁可不动、报歧义，也绝不猜一个别人的原值写回去。
-                        if (vault && vault.migrated && vault.migrated.dropped > 0) {
-                            stats.ambiguous++;
-                        } else {
-                            var uniq = uniqueGlobalKey(idx, v);
-                            if (uniq.ambiguous) {
-                                stats.ambiguous++;
-                            } else if (uniq.key != null) {
-                                orig = uniq.key;
-                                found = true;
-                            }
-                        }
-                    } else if (!idx.bySig[sig]) {
-                        // 登记时的桶已不存在（区间被搬走/记录被丢弃）：全局兜底会跨桶猜人，
-                        // 宁可不动并把这条区域标成歧义，让人工核对，也绝不写错原值。
-                        stats.ambiguous++;
-                    }
+                if (!found && (sig == null || !idx.bySig[sig])) {
+                    // 没有签名或登记时的桶已不存在：绝不跨桶猜原值，计入歧义让人工核对。
+                    stats.ambiguous++;
                 }
                 if (found) {
                     newVals.push(valueFromKey(orig));
@@ -2725,15 +2527,6 @@ var MaskEngine = (function () {
             if (!isBlank(col.values[i])) { orig = col.values[i]; break; }
         }
         try {
-            if (cfg.mode === 'mixed') {
-                var tcfg = {
-                    mode: 'text',
-                    prefix: cfg.prefix || textPrefix(col.header),
-                    digits: cfg.digits || 4,
-                    num: cfg.num || null
-                };
-                return genMixed(tcfg, orig == null ? '' : orig, {});
-            }
             if (cfg.mode === 'number') {
                 var n = (typeof orig === 'number') ? orig : Number(orig);
                 if (isNaN(n)) { n = 0; }
@@ -2765,7 +2558,6 @@ var MaskEngine = (function () {
         dropVault: dropVault,
         vaultStamp: vaultStamp,
         defaultCfg: defaultCfg,
-        suffixDigits: suffixDigits,
         guessMode: guessMode,
         sigOf: sigOf,
         keyOf: keyOf,
@@ -2778,9 +2570,6 @@ var MaskEngine = (function () {
             refreshSheetMarks: refreshSheetMarks,
             genNumber: genNumber,
             genText: genText,
-            genMixed: genMixed,
-            suffixDigits: suffixDigits,
-            areaCountOf: areaCountOf,
             outlineAreas: outlineAreas,
             looksLikeHeader: looksLikeHeader,
             numericStats: numericStats,

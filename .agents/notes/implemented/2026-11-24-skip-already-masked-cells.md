@@ -18,8 +18,8 @@ Decide per cell, not per selection. Before writing, a cell is skipped when both 
 
 **Reverse-map only, without recording rectangles.** Rejected for the same reason: an unmasked original that happens to equal another original's mapped value is indistinguishable from a mapped value.
 
-**Make the mapping deterministic so a second pass is idempotent by construction.** Rejected: idempotence would hold only for the exact same configuration. Changing the prefix, the suffix length, or the interval changes the signature, and the cells get mapped again — while a deterministic function still cannot be reversed, which is the whole point of the vault.
+**Make the mapping deterministic so a second pass is idempotent by construction.** Rejected: idempotence would hold only for the exact same configuration. Changing a numeric interval changes the signature, so those cells get mapped again (text later moved to one constant signature, independent of prefix and digits) — while a deterministic function still cannot be reversed, which is the whole point of the vault.
 
 ## Consequences
 
-The vault gained a field. Documents whose vault was written before `ranges` existed carry no rectangles, so their masked areas are not protected until they are reverted and masked again. The list keeps the most recent 200 rectangles and drops the oldest, which is enough for a workbook edited by hand and bounded enough to stay small inside a cell-limited ciphertext.
+The vault gained a field. Documents whose vault was written before `ranges` existed are now refused at load instead of loading unprotected ([decision](2026-11-30-drop-legacy-vault-reads.md)). The list keeps the most recent 200 rectangles and drops the oldest, which is enough for a workbook edited by hand and bounded enough to stay small inside a cell-limited ciphertext.
