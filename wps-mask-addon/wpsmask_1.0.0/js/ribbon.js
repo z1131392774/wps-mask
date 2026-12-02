@@ -168,11 +168,6 @@ function MaskQuickApplyRun(app) {
 
     var skip = plan.stats.skipped > 0 ? '，跳过 ' + plan.stats.skipped + ' 格' : '';
     var msg = '已映射 ' + plan.stats.written + ' 格' + skip;
-    // 自动判表头时首行根本没写：提示必须跟着成功提示一起出现，不能只留在会被下一次
-    // 提示替换的状态栏里；快捷操作没有面板可核对，这是用户唯一的纠正入口。
-    if (plan.model && plan.model.hasHeader && plan.model.headerAuto) {
-        msg += '；首行被自动判定为字段名，未脱敏；若首行其实是数据，请打开面板取消「首行是表头」后重新映射';
-    }
     // 边框画失败是部分失败：数据与映射表已经写好，但成功提示会误导，必须显式说明
     if (plan.stats.markError) {
         MaskAlert(msg + '；区域边框没画上：' + plan.stats.markError + '。');
