@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # aes.test.js compares against f8dc584; a shallow clone skips those cases
       - uses: actions/setup-node@v4
         with:
           node-version: 22

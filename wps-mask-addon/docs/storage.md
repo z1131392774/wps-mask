@@ -4,7 +4,7 @@
 
 Where the originals live, how a save survives a failure, and what the protection cannot do. Usage is in [behavior.md](behavior.md).
 
-- **Location:** a hidden worksheet named "脱敏映射表". A1 is a notice, A2 onward holds ciphertext chunks of 20,000 characters. Column B is the backup area: B1 marks it, B2 onward keeps the previous ciphertext. Each save drops signature buckets no recorded area references any more, so widening an interval repeatedly does not grow the table without bound.
+- **Location:** a hidden worksheet named "脱敏映射表". A1 is a notice, A2 onward holds ciphertext chunks of 20,000 characters. Column B is the backup area: B1 marks it, B2 onward keeps the previous ciphertext. Each save drops buckets no recorded area references. With no areas left the buckets stay so re-masking reuses the same fakes; clearing the records deletes the table.
 - **Algorithm:** AES-128-CBC, random IV, PKCS#7, Base64 behind an `M1:` prefix. Two saves of one plaintext differ. No MAC, so damage is reported only when decryption or the JSON check fails.
 - **Key:** `KEY_TEXT` at the top of `js/aes.js`, 16 bytes.
 - **A save is verified before any cell is written.** The previous ciphertext is copied to the backup column and read back, then the new ciphertext is written to column A and read back to compare. A failure rolls back to the previous records (`已回滚到上一份脱敏记录`), clears a half-written save (`已清空本次未完成写入`), or keeps the backup (`回滚未完成…备份区保留上一份密文，重新读取时会自动恢复`). The panel and quick buttons save before writing cells, so a failed save writes nothing.

@@ -997,6 +997,43 @@ function spyEngine(win) {
         b.dom.window.close();
     }
 
+    console.log('\n[33] 反映射保存失败：把已还原的单元格写回假值，表格保持映射状态');
+    {
+        const b = boot();
+        await waitLoad(b.dom);
+        const d = b.dom.window.document;
+        d.getElementById('btnMask').click();
+        const E = b.dom.window.MaskEngine;
+        const fakes = [2, 3].map(r => [1, 2].map(c => b.app.getCell('Sheet1', r, c)));
+        const rangesBefore = E.loadVault(b.app).ranges.length;
+        let restoreCalls = 0;
+        const realWriteRestore = E.writeRestore;
+        E.writeRestore = function (model, entries) {
+            restoreCalls++;
+            return realWriteRestore.call(E, model, entries);
+        };
+        let saveCalls = 0;
+        const realSave = E.saveVault;
+        E.saveVault = function () {
+            saveCalls++;
+            if (saveCalls === 1) { throw new Error('模拟保存失败'); }
+            return realSave.apply(E, arguments);
+        };
+        d.getElementById('btnRevert').click();
+        const after = [2, 3].map(r => [1, 2].map(c => b.app.getCell('Sheet1', r, c)));
+        ok(saveCalls === 1 && restoreCalls === 1,
+            '保存失败只尝试 1 次，随后 writeRestore 1 次：save=' + saveCalls + ' restore=' + restoreCalls);
+        ok(JSON.stringify(after) === JSON.stringify(fakes),
+            '单元格已写回本次还原前的假值：' + JSON.stringify(after));
+        ok(/写回映射值/.test(d.getElementById('status').textContent),
+            '状态栏说明表格仍是映射状态：' + d.getElementById('status').textContent);
+        ok(E.loadVault(b.app).ranges.length === rangesBefore,
+            '磁盘上的区域记录没有被失败的保存改掉：' + E.loadVault(b.app).ranges.length);
+        E.saveVault = realSave;
+        E.writeRestore = realWriteRestore;
+        b.dom.window.close();
+    }
+
     console.log(fail === 0 ? '\n全部通过 ✓' : '\n失败 ' + fail + ' 项');
     process.exit(fail === 0 ? 0 : 1);
 })();

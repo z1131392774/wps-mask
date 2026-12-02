@@ -1639,8 +1639,11 @@ const partRev50 = Engine.revert(Engine.analyze(partApp50, {}), partVault50, {});
 ok(partRev50.hit === 1 && partRev50.trimmed === 1,
     '部分命中：hit=1、裁剪 1 个片段，实际 ' + JSON.stringify({ hit: partRev50.hit, trimmed: partRev50.trimmed }));
 const partRangeA50 = partVault50.ranges.filter(function (r) { return r.c1 === 1; })[0];
-ok(partVault50.ranges.length === 4 && partRangeA50 && partRangeA50.r1 === 4,
-    '只把真正还原过的行从 A 列区域里扣掉：' + JSON.stringify(partRangeA50));
+ok(partVault50.ranges.length === 5 && partRangeA50 &&
+    partRangeA50.r1 === 2 && partRangeA50.r2 === 2 &&
+    partVault50.ranges.some(function (r) { return r.c1 === 1 && r.r1 === 4; }),
+    '只把真正还原过的行从 A 列区域里扣掉，未命中的 A2 保留记录（ranges=' +
+    partVault50.ranges.length + '）：' + JSON.stringify(partVault50.ranges));
 
 /* ---------- 51. 标记记录丢失时只清紫线，用户后来改过的边框不覆盖 ---------- */
 console.log('\n[51] 记录丢失时只清仍然带标记的格子，用户改过的边框不覆盖');
@@ -2648,8 +2651,8 @@ for (let i = 0; i < 12; i++) {
     if (fail72.app.getCell('Sheet1', 2 + i, 1) !== 1000 + i) { corrupt72b++; }
     if (fail72.app.getCell('Sheet1', 2 + i, 3) !== 'n' + i) { corrupt72b++; }
 }
-ok(rev72b.skippedPartial === 12 && corrupt72b === 0,
-    '再次反映射：partial 逐格核对把 12 格已是原值的格子跳过、不改写（skippedPartial=' +
+ok(rev72b.skippedPartial === 6 && corrupt72b === 0,
+    '再次反映射：上一次已消费 6 格快照，剩余 6 格逐格核对跳过、不改写（skippedPartial=' +
     rev72b.skippedPartial + '）');
 ok(reloaded72.ranges.length === 0, '旧 partial 记录消费完并删除：ranges=' + reloaded72.ranges.length);
 
@@ -2740,6 +2743,115 @@ numManual73.select('Sheet1', 1, 1, 2, 2);
 const numManualModel73 = Engine.analyze(numManual73, { hasHeader: true });
 ok(numManualModel73.hasHeader === true && numManualModel73.headerAuto === false,
     '首行含数字时手动勾选表头也生效（自动判定可被覆盖）');
+
+/* ---------- 74. 200 条区域上限：显式失败，映射表保持原样 ---------- */
+console.log('\n[74] 单次映射超过 200 条区域：显式失败且不污染映射表');
+const wide74 = new MockWPS();
+const wideRows74 = [];
+for (let r = 0; r < 3; r++) {
+    const line = [];
+    for (let c = 1; c <= 205; c++) { line.push(c * 10 + r); }
+    wideRows74.push(line);
+}
+wide74.setTable('Sheet1', 1, 1, wideRows74);
+wide74.select('Sheet1', 1, 1, 3, 205);
+const wideVault74 = Engine.loadVault(wide74);
+const wideModel74 = Engine.hydrate(Engine.analyze(wide74, {}), wideVault74);
+const wideBefore74 = JSON.stringify({
+    maps: wideVault74.maps, settings: wideVault74.settings,
+    ranges: wideVault74.ranges, marks: wideVault74.marks
+});
+let wideErr74 = null;
+try { Engine.prepareMask(wideModel74, wideVault74, { paintMarks: false }); } catch (e) { wideErr74 = e; }
+ok(!!wideErr74 && /200/.test(wideErr74.message),
+    '205 列映射在登记第 201 条前抛错：' + (wideErr74 && wideErr74.message));
+ok(JSON.stringify({
+    maps: wideVault74.maps, settings: wideVault74.settings,
+    ranges: wideVault74.ranges, marks: wideVault74.marks
+}) === wideBefore74, '失败后 maps/settings/ranges/marks 全部回到调用前');
+ok(wide74.getCell('Sheet1', 1, 1) === 10, '失败发生在写单元格之前，数据未被改写');
+
+/* ---------- 75. 同一格被多条记录覆盖：从旧记录找候选 ---------- */
+console.log('\n[75] 最新覆盖记录查不到时继续查旧记录，只有唯一候选才写回');
+const app75 = new MockWPS();
+app75.setTable('Sheet1', 1, 1, [[10], [20], [30]]);
+app75.select('Sheet1', 1, 1, 3, 1);
+const vault75 = Engine.loadVault(app75);
+const model75 = Engine.hydrate(Engine.analyze(app75, { hasHeader: false }), vault75);
+const plan75 = Engine.prepareMask(model75, vault75, { paintMarks: false });
+Engine.writeMask(plan75);
+// 模拟一条后登记、但当前值其实来自更早映射的记录（旧实现只看最后一条，会 miss 并裁掉记录）
+vault75.ranges.push({ s: 'Sheet1', r1: 1, c1: 1, r2: 3, c2: 1, sigs: { '1': 'missing-sig' } });
+const rev75 = Engine.revert(Engine.analyze(app75, { hasHeader: false }), vault75, {});
+const got75 = [1, 2, 3].map(function (r) { return app75.getCell('Sheet1', r, 1); });
+ok(JSON.stringify(got75) === JSON.stringify([10, 20, 30]) &&
+    rev75.hit === 3 && rev75.miss === 0 && rev75.ambiguous === 0,
+    '跨记录反查 3 格全部还原：' + JSON.stringify(got75) + '，' + JSON.stringify({
+        hit: rev75.hit, miss: rev75.miss, ambiguous: rev75.ambiguous
+    }));
+ok(vault75.ranges.length === 0, '命中的行同时从新旧记录中裁掉：ranges=' + vault75.ranges.length);
+
+/* ---------- 76. 保存失败回滚：writeRestore 把反演改前的值写回 ---------- */
+console.log('\n[76] revert 记录改前值，writeRestore 可完整写回');
+const app76 = new MockWPS();
+app76.setTable('Sheet1', 1, 1, [['甲'], ['乙'], ['丙']]);
+app76.select('Sheet1', 1, 1, 3, 1);
+const vault76 = Engine.loadVault(app76);
+const model76 = Engine.hydrate(Engine.analyze(app76, {}), vault76);
+Engine.writeMask(Engine.prepareMask(model76, vault76, { paintMarks: false }));
+const fakes76 = [1, 2, 3].map(function (r) { return app76.getCell('Sheet1', r, 1); });
+const rev76 = Engine.revert(Engine.analyze(app76, {}), vault76, {});
+const restored76 = [1, 2, 3].map(function (r) { return app76.getCell('Sheet1', r, 1); });
+ok(JSON.stringify(restored76) === JSON.stringify(['甲', '乙', '丙']) &&
+    rev76.restore.length === 1, 'revert 正常还原并留下 1 列改前快照');
+Engine.writeRestore(Engine.analyze(app76, {}), rev76.restore);
+const back76 = [1, 2, 3].map(function (r) { return app76.getCell('Sheet1', r, 1); });
+ok(JSON.stringify(back76) === JSON.stringify(fakes76),
+    'writeRestore 把 3 格写回改前假值：' + JSON.stringify(back76));
+
+/* ---------- 77. 数值边界：指数、单值溢出、取整出界 ---------- */
+console.log('\n[77] 数值边界：指数小数位、单值区间溢出、取整夹回区间');
+const stBig77 = Engine._internal.numericStats([1e21]);
+ok(stBig77 && stBig77.dec === 0, '1e+21 的小数位按数量级算成 0，实际 ' + (stBig77 && stBig77.dec));
+const cfgBig77 = Engine.defaultCfg('编号', [9.9e307]);
+ok(cfgBig77 && isFinite(cfgBig77.max) && cfgBig77.max > cfgBig77.min,
+    '单值 9.9e307 的默认区间仍是有限数：' + JSON.stringify(cfgBig77));
+const cfgNeg77 = Engine.defaultCfg('负数', [-9.9e307]);
+ok(cfgNeg77 && isFinite(cfgNeg77.min) && cfgNeg77.min < cfgNeg77.max && cfgNeg77.max === -9.9e307,
+    '单值负数只向更小的一侧扩，区间方向正确：' + JSON.stringify(cfgNeg77));
+const genBig77 = Engine._internal.genNumber(
+    { mode: 'number', dist: 'uniform', min: 9.9e307, max: 1e308, dec: 0 }, 0, {});
+ok(isFinite(genBig77) && genBig77 >= 9.9e307 && genBig77 <= 1e308,
+    '大数区间生成有限假值：' + genBig77);
+const genDec77 = Engine._internal.genNumber(
+    { mode: 'number', dist: 'uniform', min: 0.04, max: 0.06, dec: 1 }, 0.05, {});
+ok(genDec77 >= 0.04 && genDec77 <= 0.06,
+    '一位小数区间 [0.04,0.06] 取整后仍夹在区间内：' + genDec77);
+
+/* ---------- 78. 已映射区域重新 hydrate：不把假值并入默认区间 ---------- */
+console.log('\n[78] 已映射区域 hydrate 用原值算默认区间，不撑宽区间');
+const app78 = new MockWPS();
+const rows78 = [['编号']];
+for (let i = 20; i <= 40; i++) { rows78.push([i]); }
+app78.setTable('Sheet1', 1, 1, rows78);
+app78.select('Sheet1', 1, 1, rows78.length, 1);
+const vault78 = Engine.loadVault(app78);
+const model78 = Engine.hydrate(Engine.analyze(app78, {}), vault78);
+const cfgBefore78 = JSON.parse(JSON.stringify(model78.columns[0].cfg));
+const plan78 = Engine.prepareMask(model78, vault78);
+Engine.writeMask(plan78);
+Engine.saveVault(app78, plan78.vault);
+const reloaded78 = Engine.loadVault(app78);
+const model78b = Engine.hydrate(Engine.analyze(app78, {}), reloaded78);
+ok(model78b.columns[0].cfg.max === cfgBefore78.max &&
+    model78b.columns[0].cfg.min === cfgBefore78.min,
+    '假值不改变默认区间：' + model78b.columns[0].cfg.min + '..' + model78b.columns[0].cfg.max);
+const keys78 = Object.keys(reloaded78.maps).sort().join('|');
+const again78 = Engine.prepareMask(model78b, reloaded78);
+ok(again78.stats.written === 0 && again78.stats.skipped === 21,
+    '再次映射同一区域是 no-op：written=' + again78.stats.written + ' skipped=' + again78.stats.skipped);
+ok(Object.keys(reloaded78.maps).sort().join('|') === keys78,
+    '第二次映射没有新建空签名桶：' + Object.keys(reloaded78.maps).join(','));
 
 console.log(fail === 0 ? '\n全部通过 ✓' : '\n失败 ' + fail + ' 项');
 process.exit(fail === 0 ? 0 : 1);

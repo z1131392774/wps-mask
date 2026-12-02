@@ -7,7 +7,7 @@
 
     var E = MaskEngine;
     var state = {
-        model: null, vault: null, ready: false, headerTouched: false, selKey: '', edited: {},
+        model: null, vault: null, ready: false, headerTouched: false, selKey: '', emptySel: false, edited: {},
         // 映射表缓存：vaultStamp 是引擎给的内容戳（只读几个单元格、不解密），
         // 戳没变就复用 state.vault，省掉一次整表解密
         vaultStamp: '', vaultKnown: false
@@ -363,7 +363,8 @@
         for (var i = 0; i < state.model.columns.length; i++) {
             var c = state.model.columns[i];
             var k = cfgKey(state.model.sheetName, c);
-            if (c.cfg && state.edited[k]) { out[k] = c.cfg; }
+            // 表头一起存：勾选/取消表头会改变列的身份，旧列的数值区间不能套到新列上
+            if (c.cfg && state.edited[k]) { out[k] = { header: c.header, cfg: c.cfg }; }
         }
         return out;
     }
@@ -372,7 +373,8 @@
         for (var i = 0; i < model.columns.length; i++) {
             var c = model.columns[i];
             var k = cfgKey(model.sheetName, c);
-            if (snap[k]) { c.cfg = snap[k]; }
+            var src = snap[k];
+            if (src && src.header === c.header) { c.cfg = src.cfg; }
         }
     }
 
@@ -394,11 +396,28 @@
     }
 
     function refresh(useRemember, keepEdits, vaultOverride) {
-        // keepEdits 为假时按映射表重读：面板上的临时改动不再带回，包括"哪些列被改过"这件事
-        if (!keepEdits) { state.edited = {}; }
-        var snap = keepEdits ? snapshotCfgs() : null;
+        var snap = null;
         try {
             var a = getApp();
+            var sigNow = selSignature(a);
+            var sameSel = !!state.selKey && sigNow === state.selKey;
+            // keepEdits 为假时面板上的临时改动不再带回。选区变化仍保留用户改过的列
+            // （按工作表+列位置记住），但表头要重新自动判定，不能沿用上一块数据的勾选。
+            if (!keepEdits) { state.edited = {}; }
+            var sheetNow = '';
+            try {
+                var selNow = a.Selection;
+                var wsNow = selNow && selNow.Worksheet;
+                if (!wsNow) { wsNow = a.ActiveSheet; }
+                sheetNow = wsNow ? String(wsNow.Name || '') : '';
+            } catch (eSheet) { sheetNow = ''; }
+            var sheetChanged = !!(state.model && sheetNow && state.model.sheetName !== sheetNow);
+            // 手动表头选择在同一个表内跨选区保留；换工作表才重新自动判定
+            if (!sameSel && (!state.headerTouched || sheetChanged)) {
+                state.ready = false;
+                state.headerTouched = false;
+            }
+            snap = keepEdits ? snapshotCfgs() : null;
             if (vaultOverride !== undefined) {
                 // 调用方刚加载/保存过映射表：直接复用，省一次整表解密（3 万格约 2.7 秒）
                 state.vault = vaultOverride;
@@ -435,8 +454,10 @@
             }
             if (snap) { applySnapshot(model, snap); }
             state.model = model;
-            state.ready = true;
-            state.selKey = selSignature(a);
+            // 没有非空数据时不锁定表头判定：区域里填上数据后要能重新自动识别
+            state.ready = model.columns.length > 0;
+            state.emptySel = model.columns.length === 0;
+            state.selKey = sigNow;
             $('chkHeader').checked = !!model.hasHeader;
             var info = model.sheetName + ' · ' + rangeText(model) + ' · ' +
                 model.columns.length + ' 列 × ' + model.dataRows + ' 行' +
@@ -456,6 +477,8 @@
             }
         } catch (e) {
             state.model = null;
+            state.ready = false;
+            state.emptySel = false;
             // 三种原因分开说：还没选/选得太小是常态，取不到宿主对象才是真出错。
             // 这里必须用不抛错的 MaskGetApp()：没有宿主对象时 getApp() 会再抛一次，
             // 异常从 catch 里逃出去，nohost 空态就永远到不了。
@@ -474,6 +497,17 @@
         if (!state.model) { setStatus('请先读取选区', 'err'); return; }
         var a = null;
         function run() {
+            var sig = selSignature(a);
+            if (!state.selKey || sig !== state.selKey) {
+                // 轮询还没跟上：按当前选区重读一次，绝不能拿旧卡片去写新区域
+                refresh(true, true);
+                sig = selSignature(a);
+                if (!state.model) { return; }
+                if (sig !== state.selKey) {
+                    setStatus('选区已变化，请等面板刷新后再操作。', 'err');
+                    return;
+                }
+            }
             var vault = E.loadVault(a);
             var model = E.analyze(a, { hasHeader: $('chkHeader').checked });
             // 轮询还没跟上时选区可能已经换成空区域：重新分析后没有列就直说，别拿旧卡片去写
@@ -548,6 +582,16 @@
         if (!state.model) { setStatus('请先读取选区', 'err'); return; }
         var a = null;
         function run() {
+            var sig = selSignature(a);
+            if (!state.selKey || sig !== state.selKey) {
+                refresh(true, true);
+                sig = selSignature(a);
+                if (!state.model) { return; }
+                if (sig !== state.selKey) {
+                    setStatus('选区已变化，请等面板刷新后再操作。', 'err');
+                    return;
+                }
+            }
             var vault = E.loadVault(a);
             var model = E.analyze(a, { hasHeader: $('chkHeader').checked });
             applySavedCfgs(model);
@@ -566,14 +610,25 @@
                     saveErr = e2Save;
                 }
             }
-            // 保存成功时内存 vault 就是磁盘内容，直接交给 refresh 复用，省一次整表解密；
-            // 保存失败时脱敏记录以磁盘为准，仍走 refresh 原来的读盘路径。
-            if (saveErr) { refresh(true); } else { refresh(true, false, vault); }
             if (saveErr) {
+                // 还原已经写进单元格，但裁剪后的记录没保存：磁盘仍是映射前的区域记录。
+                // 不能留着“单元格是原值、记录还认为它们已映射”的状态，先把本次还原的列写回
+                // 改前假值，再按磁盘记录重读，表格与记录保持一致，用户可以直接重试。
+                var restoreErr = null;
+                try { E.writeRestore(model, stats.restore); } catch (eRestore) { restoreErr = eRestore; }
+                refresh(true);
+                if (restoreErr) {
+                    setStatus('脱敏记录未保存：' + MaskErrText(saveErr) +
+                        '；把已还原的值写回映射值也失败：' + MaskErrText(restoreErr) +
+                        '，请检查这些单元格后重新映射。', 'err');
+                    return;
+                }
                 setStatus('脱敏记录未保存：' + MaskErrText(saveErr) +
-                    '，请勿关闭文档，重新映射前先检查脱敏记录。', 'err');
+                    '；已把本次还原的单元格写回映射值，表格仍是映射状态，可直接重试。', 'err');
                 return;
             }
+            // 保存成功时内存 vault 就是磁盘内容，直接交给 refresh 复用，省一次整表解密
+            refresh(true, false, vault);
             var tail = '';
             if (stats.miss > 0) { tail += '，' + stats.miss + ' 格未命中'; }
             if (stats.ambiguous > 0) { tail += '，' + stats.ambiguous + ' 格有歧义未还原'; }
@@ -693,7 +748,8 @@
     });
     $('chkHeader').addEventListener('change', function () {
         state.headerTouched = true;
-        refresh(true);
+        // 保留用户已改的参数（快照会按表头校验），但必须按新的表头重新分析
+        refresh(true, true);
     });
     $('btnMask').addEventListener('click', doMask);
     $('btnRevert').addEventListener('click', doRevert);
@@ -716,12 +772,21 @@
             var a = MaskGetApp();
             if (!a) { return; }
             var k = selSignature(a);
-            if (k === state.selKey) { pendingSig = null; return; }
+            if (k === state.selKey) {
+                // 空区域要持续重试：用户往同一矩形里填上数据后，选区指纹不会变
+                if (state.emptySel && k) { refresh(true, true); }
+                pendingSig = null;
+                return;
+            }
             if (pendingSig !== k) { pendingSig = k; return; }
             pendingSig = null;
-            state.selKey = k;
             if (!k) {
                 state.model = null;
+                state.ready = false;
+                state.emptySel = false;
+                state.headerTouched = false;
+                state.edited = {};
+                state.selKey = '';
                 showEmpty('idle');
                 return;
             }

@@ -149,9 +149,19 @@ var MaskEngine = (function () {
             if (nums[j] < min) { min = nums[j]; }
             if (nums[j] > max) { max = nums[j]; }
             sum += nums[j];
-            var s = String(nums[j]);
-            var dot = s.indexOf('.');
-            if (dot >= 0) { dec = Math.max(dec, s.length - dot - 1); }
+            var s = String(nums[j]).toLowerCase();
+            var eAt = s.indexOf('e');
+            if (eAt >= 0) {
+                // 指数形式按实际数量级算小数位：1e+21 需要 0 位，1.2e-5 需要 6 位。
+                // 不能直接把 "e+21" 的字符数当小数位，否则会按 4 位取整生成区间外的 0。
+                var mant = s.slice(0, eAt), exp = Number(s.slice(eAt + 1));
+                var mdot = mant.indexOf('.');
+                var mantDec = mdot >= 0 ? mant.length - mdot - 1 : 0;
+                if (isFinite(exp)) { dec = Math.max(dec, Math.max(0, mantDec - exp)); }
+            } else {
+                var dot = s.indexOf('.');
+                if (dot >= 0) { dec = Math.max(dec, s.length - dot - 1); }
+            }
         }
         var mean = sum / nums.length;
         var varSum = 0;
@@ -203,7 +213,20 @@ var MaskEngine = (function () {
         if (!st) { return null; }
         var span = st.max - st.min;
         var lo = st.min, hi = st.max;
-        if (span === 0) { lo = st.min; hi = st.min === 0 ? 100 : st.min * 2; }
+        if (span === 0) {
+            lo = st.min;
+            // 单值列也要有足够的槽位；直接乘 2 在 9.9e307 这类值上会溢出成 Infinity，
+            // 生成器随后会产出 Infinity。夹在有限数内，负值向更小的一侧扩。
+            if (st.min === 0) {
+                hi = 100;
+            } else if (st.min > 0) {
+                hi = Math.min(Number.MAX_VALUE, st.min + Math.max(1, Math.abs(st.min)));
+            } else {
+                // 负数要把下界往更小的一侧扩，上界保持原值；反过来会得到 hi < lo 的无效区间。
+                lo = Math.max(-Number.MAX_VALUE, st.min - Math.max(1, Math.abs(st.min)));
+                hi = st.min;
+            }
+        }
         // 默认容量按格子数扩容，至少 1024 槽：Java 容器式 1.5 倍，空槽总有富余。
         // 不再统计不同值：格子数是不同值的上界，按它定容量永不会缺槽。
         var cellN = nums.length;
@@ -212,15 +235,26 @@ var MaskEngine = (function () {
         if (slotsOf(lo, hi, stepN) < targetN) {
             hi = st.dec > 0 ? roundTo(lo + (targetN - 1) * stepN, st.dec) : Math.ceil(lo) + targetN - 1;
         }
+        // 极大的值乘 100 会溢出成 Infinity；配置要能 JSON 序列化并参与签名比较，
+        // 所以回退到有限值，不能让 mean/sd/lambda 变成 null。
+        function safe2(v, fallback) {
+            if (!isFinite(v)) { v = fallback; }
+            if (!isFinite(v)) { v = 1; }
+            var scaled = v * 100;
+            return isFinite(scaled) ? Math.round(scaled) / 100 : v;
+        }
+        var meanOut = safe2(st.mean, st.min / 2 + st.max / 2);
+        var sdOut = safe2(st.sd || (span ? span / 6 : 1), Math.abs(st.max / 6 - st.min / 6) || 1);
+        var lambdaOut = safe2(st.mean || 1, 1);
         return {
             mode: 'number',
             dist: 'uniform',
             min: lo,
             max: hi,
             dec: st.dec,
-            mean: Math.round(st.mean * 100) / 100,
-            sd: Math.round((st.sd || (span ? span / 6 : 1)) * 100) / 100,
-            lambda: Math.round(((st.mean || 1)) * 100) / 100
+            mean: meanOut,
+            sd: sdOut,
+            lambda: lambdaOut
         };
     }
 
@@ -252,9 +286,12 @@ var MaskEngine = (function () {
     /* ==================== 生成器 ==================== */
 
     function genNumber(cfg, orig, used) {
-        var dec = cfg.dec || 0;
+        var dec = Math.max(0, Number(cfg.dec) || 0);
         var dist = cfg.dist || 'uniform';
         var lo = Number(cfg.min), hi = Number(cfg.max);
+        if (!isFinite(lo) || !isFinite(hi)) {
+            throw new Error('数值区间不是有限数（' + cfg.min + '~' + cfg.max + '），请修正区间');
+        }
         if (!(lo < hi)) { hi = lo + 1; }
 
         for (var i = 0; i < 200; i++) {
@@ -275,8 +312,10 @@ var MaskEngine = (function () {
                 x = lo + Math.random() * (hi - lo);
             }
             var out = roundTo(x, dec);
-            if (dec <= 0 && out < lo) { out = lo; }
-            if (dec <= 0 && out > hi) { out = hi; }
+            // 取整后可能落到用户区间外（例如 dec=1 时 [0.04,0.06] 取整成 0/0.1），
+            // 两种精度都要夹回区间；非整数端点仍以“落在区间内”优先于“小数位整齐”。
+            if (out < lo) { out = lo; }
+            if (out > hi) { out = hi; }
             if (out === orig) { continue; }
             if (used['n:' + out]) { continue; }
             return out;
@@ -1036,9 +1075,15 @@ var MaskEngine = (function () {
 
     // 用"上次的设置"补齐每列的配置（记忆功能）
     function hydrate(model, vault) {
+        var rev = reverseValues(vault);
         for (var i = 0; i < model.columns.length; i++) {
             var col = model.columns[i];
-            var base = defaultCfg(col.header, col.values);
+            // 已经映射过的区域，单元格里是假值；用假值算默认区间会把区间越撑越宽，
+            // 也会让均值/标准差失真。能唯一反查回原值时，默认区间按原值算。
+            // 只在本表本列已登记区域内反查：别的表/列里恰好等于某个假值的真实数据不能动，
+            // 否则会把普通数字当成假值，默认区间反而被算小（[27] 的 38 就是这种碰撞）。
+            var covered = coverageMask(model, col, vault);
+            var base = defaultCfg(col.header, rev ? unmaskValues(col.values, rev, covered) : col.values);
             var saved = vault.settings[col.header];
             if (!saved) { col.cfg = base; continue; }
             col.cfg = mergeCfg(saved, base);
@@ -1053,6 +1098,57 @@ var MaskEngine = (function () {
             }
         }
         return model;
+    }
+
+    // 全文档假值 → 原值。一个假值对应多个原值时标记歧义，不参与反查。
+    function reverseValues(vault) {
+        var out = {};
+        var maps = (vault && vault.maps) || {};
+        for (var sig in maps) {
+            if (!Object.prototype.hasOwnProperty.call(maps, sig)) { continue; }
+            var bucket = maps[sig];
+            for (var k in bucket) {
+                if (!Object.prototype.hasOwnProperty.call(bucket, k)) { continue; }
+                var mv = bucket[k];
+                if (mv == null) { continue; }
+                var mk = keyOf(mv);
+                if (!hasOwn(out, mk)) { out[mk] = { key: k, ambiguous: false }; }
+                else if (out[mk].key !== k) { out[mk].ambiguous = true; }
+            }
+        }
+        return out;
+    }
+
+    function unmaskValues(values, rev, covered) {
+        var out = [];
+        for (var i = 0; i < values.length; i++) {
+            var v = values[i];
+            if (isBlank(v)) { out.push(v); continue; }
+            if (!covered || !covered[i]) { out.push(v); continue; }
+            var hit = rev[keyOf(v)];
+            out.push(hit && !hit.ambiguous ? valueFromKey(hit.key) : v);
+        }
+        return out;
+    }
+
+    // 当前选区里、本列被区域记录覆盖的行。用差分数组按选区长度算，避免为整列建集合。
+    function coverageMask(model, col, vault) {
+        var n = col.values.length;
+        if (!n || !vault || !isArr(vault.ranges) || !vault.ranges.length) { return null; }
+        var start = model.top + model.firstDataRow;
+        var diff = [], any = false, i;
+        for (i = 0; i <= n; i++) { diff.push(0); }
+        for (i = 0; i < vault.ranges.length; i++) {
+            var rec = vault.ranges[i];
+            if (!rec || rec.s !== model.sheetName || col.col < rec.c1 || col.col > rec.c2) { continue; }
+            var a = Math.max(rec.r1, start) - start;
+            var b = Math.min(rec.r2, start + n - 1) - start;
+            if (a <= b) { diff[a]++; diff[b + 1]--; any = true; }
+        }
+        if (!any) { return null; }
+        var out = [], acc = 0;
+        for (i = 0; i < n; i++) { acc += diff[i]; out.push(acc > 0); }
+        return out;
     }
 
     function copyCfg(cfg) {
@@ -1300,6 +1396,8 @@ var MaskEngine = (function () {
     function pruneUnusedBuckets(vault) {
         if (!vault || !vault.maps) { return 0; }
         var ranges = vault.ranges || [];
+        // 没有区域记录时也不回收：映射桶承担"同一原值始终同一假值"的跨会话稳定性，
+        // 全部还原后重新映射仍要拿到旧假值（[4] 的持久化断言依赖这一点）。
         if (!ranges.length) { return 0; }
         var used = {}, i, k, sigs;
         for (i = 0; i < ranges.length; i++) {
@@ -1369,7 +1467,12 @@ var MaskEngine = (function () {
             rec.sigs = sigs;
         }
         list.push(rec);
-        if (list.length > 200) { list.splice(0, list.length - 200); }
+        if (list.length > 200) {
+            // 静默丢掉最旧记录会让那一片单元格永远无法按登记签名还原；在真正改动映射表
+            // 之前抛错，调用方（prepareMask 事务）会恢复 maps/settings/ranges/marks。
+            list.pop();
+            throw new Error('脱敏记录区域已达 200 条上限，本次映射还要新增记录；请缩小选区或分多次映射。');
+        }
     }
 
     // 把 rec 拆成"rec 减去 (r1,c1,r2,c2)"后的至多 4 块
@@ -1870,7 +1973,12 @@ var MaskEngine = (function () {
         // 写单元格或保存失败时用这两份快照撤销本轮改动，避免"表格没写、记录却留着"
         var baseRanges = isArr(vault.ranges) ? JSON.parse(JSON.stringify(vault.ranges)) : [];
         var baseMarks = isArr(vault.marks) ? JSON.parse(JSON.stringify(vault.marks)) : [];
+        // maps/settings 也在阶段一里被改写；生成器抛错（容量不足、200 条上限）时
+        // 必须把它们一起退回，否则调用方丢弃 plan 后内存里的 vault 已经半更新。
+        var baseMaps = JSON.parse(JSON.stringify(vault.maps || {}));
+        var baseSettings = JSON.parse(JSON.stringify(vault.settings || {}));
 
+        try {
         for (var i = 0; i < model.columns.length; i++) {
             var col = model.columns[i];
             var cfg = col.cfg || defaultCfg(col.header, col.values);
@@ -2000,7 +2108,20 @@ var MaskEngine = (function () {
                 // 区域记录在阶段一就落库，因为调用方按 prepareMask → saveVault → writeMask 调用：
                 // 先保存映射表再写单元格，文档里才有可 revert 的区域；writeMask 失败时单元格
                 // 已回滚，这些多出来的区域在下次 revert 里只会 miss，不会改错数据。
-                recordRange(vault, model.sheetName, startRow, col.col, endRow, col.col, sig);
+                // 只登记本批参与映射的连续行段：已映射跳过的行不能被这条新签名覆盖，
+                // 否则第二次映射换了签名后，revert 会把这些行当成最后一次登记的区域。
+                // 空白行没有假值，但仍算本批区域：保留它们可让一条记录覆盖整列，避免
+                // 空白位置把同一列拆成多条记录、也让相邻列能并成一块标记边框。
+                var segStart = -1;
+                for (var wr = 0; wr <= skipFlags.length; wr++) {
+                    var inBatch = wr < skipFlags.length && !skipFlags[wr];
+                    if (inBatch && segStart < 0) { segStart = wr; }
+                    if (!inBatch && segStart >= 0) {
+                        recordRange(vault, model.sheetName, startRow + segStart, col.col,
+                            startRow + wr - 1, col.col, sig);
+                        segStart = -1;
+                    }
+                }
                 stats.columns++;
                 stats.written += wrote;
             }
@@ -2021,6 +2142,13 @@ var MaskEngine = (function () {
         }
 
         stats.preview = outputs;
+        } catch (ePrepare) {
+            vault.maps = baseMaps;
+            vault.settings = baseSettings;
+            vault.ranges = baseRanges;
+            vault.marks = baseMarks;
+            throw ePrepare;
+        }
         return {
             model: model, vault: vault, columns: outputs, ranges: ranges,
             baseRanges: baseRanges, baseMarks: baseMarks, stats: stats
@@ -2297,6 +2425,21 @@ var MaskEngine = (function () {
         }
     }
 
+    // 把 revert 改过的单元格写回改前的值。调用方在保存映射表失败时调用：
+    // 表格恢复成假值、磁盘仍是旧映射表，两者一致，可以重试而不是进入“原值当假值”的状态。
+    function writeRestore(model, entries) {
+        if (!model || !isArr(entries)) {
+            throw new Error('恢复计划无效：缺少模型或恢复记录');
+        }
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i];
+            if (!e || !e.col || !isArr(e.values) || !isArr(e.parts)) {
+                throw new Error('恢复计划无效：第 ' + (i + 1) + ' 项缺少列或行段');
+            }
+            writeColumnParts(model, e.col, e.values, e.parts);
+        }
+    }
+
     function coveringRanges(ranges, sheetName, col) {
         var out = [];
         for (var i = 0; i < ranges.length; i++) {
@@ -2357,6 +2500,9 @@ var MaskEngine = (function () {
             marked: 0, markError: '', trimmed: 0
         };
         var outputs = [];
+        // 每列改前的原值 + 实际改动行段：保存失败时调用方用它把假值写回去，
+        // 避免表格已是原值、磁盘还是映射表，第二次反映射把原值当假值反查。
+        var restore = [];
         var trims = [];
         var partialHits = [];
         var ranges = vault.ranges || [];
@@ -2414,28 +2560,42 @@ var MaskEngine = (function () {
                     partialHits.push({ rec: lastRec, idx: pid });
                     continue;
                 }
-                // 本行走正常反查：区域内只有本行没写过的洞（partial 记录里是 null）才会到这里
-                trimFlags[r] = true;
-
-                // 最近登记（最后一条）的签名优先：同一格被多次登记时，当前假值来自最后一次映射。
+                // 本行走正常反查：区域内只有本行没写过的洞（partial 记录里是 null）才会到这里。
+                // 同一格可能被多条记录覆盖（第二次映射改了区间/签名、或选区重叠），不能只看
+                // 最后一条：往后逐条查，只有唯一候选才写回；多个候选说明无法判断，计入歧义。
                 // partial 记录不参与选签名：它有逐格快照，洞以外的行不会走到这里。
-                var sig = null;
+                var candidates = [], seenCand = {};
+                var anySig = false, anyBucket = false;
                 for (var si = matched.length - 1; si >= 0; si--) {
                     if (matched[si].partial) { continue; }
                     var rs = rangeSigAt(matched[si], col.col);
-                    if (rs != null) { sig = rs; break; }
+                    if (rs == null) { continue; }
+                    anySig = true;
+                    var pref = idx.bySig[rs];
+                    if (!pref) { continue; }
+                    anyBucket = true;
+                    var pmk = keyOf(v);
+                    if (hasOwn(pref.typed, pmk)) {
+                        var candKey = keyOf(pref.typed[pmk]);
+                        if (!seenCand[candKey]) {
+                            seenCand[candKey] = true;
+                            candidates.push(pref.typed[pmk]);
+                        }
+                    }
                 }
                 var orig = null, found = false;
-                if (sig != null && idx.bySig[sig]) {
-                    var pref = idx.bySig[sig];
-                    var pmk = keyOf(v);
-                    if (hasOwn(pref.typed, pmk)) { orig = pref.typed[pmk]; found = true; }
-                }
-                if (!found && (sig == null || !idx.bySig[sig])) {
+                if (candidates.length === 1) {
+                    orig = candidates[0];
+                    found = true;
+                } else if (candidates.length > 1) {
+                    stats.ambiguous++;
+                } else if (!anySig || !anyBucket) {
                     // 没有签名或登记时的桶已不存在：绝不跨桶猜原值，计入歧义让人工核对。
                     stats.ambiguous++;
                 }
                 if (found) {
+                    // 只有真正写回原值的行才裁区域；未命中的行保持登记，便于修正后重试。
+                    trimFlags[r] = true;
                     newVals.push(valueFromKey(orig));
                     stats.hit++;
                     any = true;
@@ -2462,6 +2622,7 @@ var MaskEngine = (function () {
                 // 只有这一列确实还原了值时，才把未命中的单元格计入提示，
                 // 否则「不处理」列会被误报为"未命中"
                 outputs.push({ col: col, values: newVals, parts: parts });
+                restore.push({ col: col, values: col.values.slice(), parts: parts.slice() });
                 stats.columns++;
                 stats.miss += colMiss;
                 // 只有确实写回了值的片段才从区域记录里扣掉：一个都没命中时表格没变，
@@ -2515,6 +2676,7 @@ var MaskEngine = (function () {
             }
         }
         stats.preview = outputs;
+        stats.restore = restore;
         return stats;
     }
 
@@ -2546,6 +2708,7 @@ var MaskEngine = (function () {
         hydrate: hydrate,
         prepareMask: prepareMask,
         writeMask: writeMask,
+        writeRestore: writeRestore,
         abortMask: abortMask,
         applyMask: applyMask,
         revert: revert,

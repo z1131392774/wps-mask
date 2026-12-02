@@ -88,7 +88,8 @@ Messages and conventions are in [masking behavior](docs/behavior.md).
 ## Masking-record storage and encryption limits
 
 - **Where the originals live:** a hidden worksheet named "脱敏映射表" holds AES-128-CBC ciphertext; `KEY_TEXT` in `js/aes.js` is the key. A second, backup column keeps the previous ciphertext.
-- **A failed save writes nothing:** the panel saves the table (backup, write, read-back and decrypt check) before writing any cell. A damaged main copy is either recovered from the backup or reported loudly — never mistaken for a new document.
+- **A failed save writes nothing:** the panel saves the table (backup, write, and a byte-for-byte ciphertext read-back check) before writing any cell. A damaged main copy is either recovered from the backup or reported loudly — never mistaken for a new document.
+- **Upgrading:** the vault format is `v: 4`. A workbook saved by an older build is refused, not migrated; restore its masked cells with that older build before upgrading.
 - **Protection limit:** the key ships with the code, so this is obfuscation only. Anyone holding this add-in can revert without a passphrase; uninstalling it, switching machines or forwarding the workbook leaves no UI path to the originals, while WPS's backup center, version history and undo stack may still hold pre-masking values.
 - **What does not survive:** formula cells are overwritten and only their values come back; a hidden sheet is not a lock against macros; at most the last 200 masked areas are remembered; a read-only document is refused before saving. Clearing the records restores the outlines first, lists any sheet whose borders could not be restored or no longer exists, and deletes the table anyway; masked cells keep their fakes, and only a saved copy of the document brings the originals back.
 

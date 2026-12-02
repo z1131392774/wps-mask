@@ -313,9 +313,14 @@ if (!OLD) {
     let formatErr = [];
     for (const payload of malformed.concat(tamperSet)) {
         const a = outcome(C, payload), b = outcome(OLD, payload);
-        if (a !== b) { formatErr.push('行为/文案不同：' + (a.slice(0, 40)) + ' vs ' + (b.slice(0, 40))); }
+        // 旧实现只校验 PKCS#7 末字节，篡改密文可能被它当成合法 Padding 返回一段错明文。
+        // 新实现按标准校验整个填充串，允许在旧实现“成功”处抛「密文填充非法」；其余行为仍须一致。
+        const stricterPadReject = a === 'throw:密文填充非法' && b.indexOf('value:') === 0;
+        if (a !== b && !stricterPadReject) {
+            formatErr.push('行为/文案不同：' + (a.slice(0, 40)) + ' vs ' + (b.slice(0, 40)));
+        }
     }
-    okBatch(formatErr, '畸形长度/非法 base64/随机篡改密文的返回值与错误文案与旧实现完全相同');
+    okBatch(formatErr, '畸形长度/非法 base64/随机篡改密文行为与旧实现一致（填充校验更严格处除外）');
 }
 
 /* ============================================================ */
@@ -354,6 +359,11 @@ mustThrowMessage('末字节填充值 0',
     '密文填充非法');
 mustThrowMessage('末字节填充值 17',
     'M1:' + Buffer.concat([Buffer.alloc(16), ecbEncryptBlock(Buffer.concat([Buffer.alloc(15), Buffer.from([17])]))]).toString('base64'),
+    '密文填充非法');
+// 末字节合法但填充串不合法：只查末字节的实现会把 "0x00 0x02" 当成 2 字节填充，
+// 静默返回 14 字节明文。PKCS#7 要求填充串每个字节都等于填充长度。
+mustThrowMessage('末字节为 2、前一个填充字节为 0',
+    'M1:' + Buffer.concat([Buffer.alloc(16), ecbEncryptBlock(Buffer.concat([Buffer.alloc(14), Buffer.from([0, 2])]))]).toString('base64'),
     '密文填充非法');
 
 // 4d) IV 篡改：单块密文里 IV 末字节参与填充校验，异或 0x10 后填充值必然非法

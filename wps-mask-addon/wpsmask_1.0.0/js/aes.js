@@ -407,6 +407,11 @@ var WPSCipher = (function () {
         }
         var padLen = out[out.length - 1];
         if (padLen < 1 || padLen > 16) { throw new Error('密文填充非法'); }
+        // PKCS#7 要求整个填充串都等于填充长度；只检查末字节会把 0x00 0x02 这类
+        // 错误填充当成合法明文截掉，返回一段并非原文的数据。
+        for (var pi = out.length - padLen; pi < out.length; pi++) {
+            if (out[pi] !== padLen) { throw new Error('密文填充非法'); }
+        }
         out.length = out.length - padLen;
         return utf8Decode(out);
     }

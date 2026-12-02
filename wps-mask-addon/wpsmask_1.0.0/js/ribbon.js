@@ -168,6 +168,11 @@ function MaskQuickApplyRun(app) {
 
     var skip = plan.stats.skipped > 0 ? '，跳过 ' + plan.stats.skipped + ' 格' : '';
     var msg = '已映射 ' + plan.stats.written + ' 格' + skip;
+    // 自动判表头时首行根本没写：提示必须跟着成功提示一起出现，不能只留在会被下一次
+    // 提示替换的状态栏里；快捷操作没有面板可核对，这是用户唯一的纠正入口。
+    if (plan.model && plan.model.hasHeader && plan.model.headerAuto) {
+        msg += '；首行被自动判定为字段名，未脱敏；若首行其实是数据，请打开面板取消「首行是表头」后重新映射';
+    }
     // 边框画失败是部分失败：数据与映射表已经写好，但成功提示会误导，必须显式说明
     if (plan.stats.markError) {
         MaskAlert(msg + '；区域边框没画上：' + plan.stats.markError + '。');
@@ -190,7 +195,9 @@ function MaskQuickRevert() {
 
 function MaskQuickRevertRun(app) {
     var vault = MaskEngine.loadVault(app);
-    var model = MaskEngine.hydrate(MaskEngine.analyze(app, {}), vault);
+    // 反映射必须覆盖整个选区：自动判表头可能把首行数据当成字段名跳过，导致首行假值
+    // 留在表里。没有记录的行只会 miss，不会写错；漏还原首行才是真正的残留。
+    var model = MaskEngine.hydrate(MaskEngine.analyze(app, { hasHeader: false }), vault);
     var stats = MaskEngine.revert(model, vault, {});
 
     // 二次点击 hit/ambiguous 都是 0：no-op，不写单元格也不重复保存
@@ -204,8 +211,18 @@ function MaskQuickRevertRun(app) {
         try {
             MaskEngine.saveVault(app, vault);
         } catch (saveErr) {
+            // 单元格已经是原值、磁盘仍是旧记录：必须把本次还原的列写回假值，
+            // 否则下一次快捷反映射会把原值当假值反查，写出别人的原值。
+            var restoreErr = null;
+            try { MaskEngine.writeRestore(model, stats.restore); } catch (eRestore) { restoreErr = eRestore; }
+            if (restoreErr) {
+                MaskAlert('脱敏记录未保存：' + MaskErrText(saveErr) +
+                    '；把已还原的值写回映射值也失败：' + MaskErrText(restoreErr) +
+                    '，请检查这些单元格后重新映射。');
+                return;
+            }
             MaskAlert('脱敏记录未保存：' + MaskErrText(saveErr) +
-                '，请勿关闭文档，重新映射前先检查脱敏记录。');
+                '；已把本次还原的单元格写回映射值，表格仍是映射状态，可直接重试。');
             return;
         }
     }

@@ -690,6 +690,30 @@ function dataWrites(writes) {
         ok(!/脱敏记录已清除。/.test(m16f.b.status.text), '部分失败不用成功 toast 掩盖：' + JSON.stringify(m16f.b.status.text));
     }
 
+    console.log('\n[17] 快速反映射保存失败：写回假值，重试仍能正确还原');
+    {
+        const app17 = tableApp(rows);
+        const b17 = boot(app17);
+        b17.win.MaskQuickApply();
+        const fake17 = app17.getCell('Sheet1', 2, 1);
+        const E17 = b17.win.MaskEngine;
+        const origSave17 = E17.saveVault;
+        E17.saveVault = function () { throw new Error('模拟保存失败'); };
+        b17.win.MaskQuickRevert();
+        E17.saveVault = origSave17;
+        const alerts17 = b17.win.__alerts || [];
+        ok(alerts17.length === 1 && /已把本次还原的单元格写回映射值/.test(alerts17[0]),
+            '保存失败时弹窗说明已写回映射值：' + JSON.stringify(alerts17));
+        ok(app17.getCell('Sheet1', 2, 1) === fake17 && app17.getCell('Sheet1', 2, 2) !== '13800138000',
+            '单元格恢复成假值而不是停在原值：' + app17.getCell('Sheet1', 2, 1));
+        b17.win.MaskQuickRevert();
+        ok(app17.getCell('Sheet1', 2, 1) === '张三' &&
+            app17.getCell('Sheet1', 2, 2) === '13800138000',
+            '重试反映射仍能正确还原：' + JSON.stringify([
+                app17.getCell('Sheet1', 2, 1), app17.getCell('Sheet1', 2, 2)
+            ]));
+    }
+
     console.log(fail === 0 ? '\n全部通过 ✓' : '\n失败 ' + fail + ' 项');
     process.exit(fail === 0 ? 0 : 1);
 })();
